@@ -1,0 +1,20 @@
+# Keep secrets, runtime data and build output out of the build context.
+.git
+.github
+.claude
+.superpowers
+bin
+dist
+dwarpal-out
+**/tls
+**/dwarpal.yaml
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.pem
+**/*.key
+**/*.crt
+**/*.p12
+**/*.pfx
+**/.env
+**/.env.*
