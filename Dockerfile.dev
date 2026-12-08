@@ -1,0 +1,55 @@
+# syntax=docker/dockerfile:1
+# Containerized validation and dev build loop. Nothing is installed on the host; it only needs Docker.
+# No sources are copied in: the repo is mounted at /work at run time (so .dockerignore is irrelevant).
+#
+# Build:
+#   docker build -f Dockerfile.dev -t dwarpal-dev:local .
+# Run any command as the host user, with caches in the named volume dwarpal-dev-cache:
+#   docker run --rm --user "$(id -u):$(id -g)" -v dwarpal-dev-cache:/cache -v "$PWD":/work -w /work \
+#     dwarpal-dev:local make fmt-check lint test race vuln
+# The image sets HOME, GOCACHE, GOMODCACHE, XDG_CACHE_HOME and git's safe.directory=/work.
+# Build loop (air, watches Go files, uses .air.toml): add `-t` and run `air`; stop with Ctrl-C.
+# Pins: golangci-lint and govulncheck match .github/workflows/ci.yml; Go image digest matches Dockerfile.
+
+FROM golang:1.26@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62
+
+# make, git, gcc (for `go test -race`), curl and openssl already ship in this image; the
+# end-to-end script also needs the sqlite3 CLI.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends sqlite3 \
+ && rm -rf /var/lib/apt/lists/*
+
+# golangci-lint: official release binary, as the CI action installs it, verified against the
+# SHA-256 published in the v2.15.0 checksums file.
+ARG TARGETARCH
+ARG GOLANGCI_LINT_VERSION=2.15.0
+ARG GOLANGCI_LINT_SHA256_AMD64=9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea
+ARG GOLANGCI_LINT_SHA256_ARM64=b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) sha="$GOLANGCI_LINT_SHA256_AMD64" ;; \
+      arm64) sha="$GOLANGCI_LINT_SHA256_ARM64" ;; \
+      *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    dir="golangci-lint-${GOLANGCI_LINT_VERSION}-linux-${TARGETARCH}"; \
+    curl -fsSL -o /tmp/gl.tgz "https://github.com/golangci/golangci-lint/releases/download/v${GOLANGCI_LINT_VERSION}/${dir}.tar.gz"; \
+    echo "${sha}  /tmp/gl.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/gl.tgz -C /tmp "${dir}/golangci-lint"; \
+    install -m 0755 "/tmp/${dir}/golangci-lint" /usr/local/bin/golangci-lint; \
+    rm -rf /tmp/gl.tgz "/tmp/${dir}"
+
+# govulncheck and air, built from source at exact versions (module-verified by the Go checksum DB).
+RUN GOBIN=/usr/local/bin go install golang.org/x/vuln/cmd/govulncheck@v1.10.0 \
+ && GOBIN=/usr/local/bin go install github.com/air-verse/air@v1.67.5 \
+ && go clean -cache -modcache
+
+# Writable by any uid, so a fresh named volume mounted here works for `--user $(id -u):$(id -g)`.
+RUN mkdir -p /cache /work && chmod 1777 /cache
+ENV HOME=/cache/home \
+    GOCACHE=/cache/go-build \
+    GOMODCACHE=/cache/go-mod \
+    XDG_CACHE_HOME=/cache/xdg \
+    GIT_CONFIG_COUNT=1 \
+    GIT_CONFIG_KEY_0=safe.directory \
+    GIT_CONFIG_VALUE_0=/work
+WORKDIR /work
