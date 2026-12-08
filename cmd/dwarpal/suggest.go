@@ -47,7 +47,11 @@ func runSuggest(ctx context.Context, cfg config.Config, opts jobs.Options, stdou
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, st.Close()) }()
+	defer func() {
+		if closeErr := st.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close store: %w", closeErr))
+		}
+	}()
 
 	set, id, err := jobs.Suggest(ctx, st, cfg, opts)
 	if err != nil {
@@ -55,8 +59,10 @@ func runSuggest(ctx context.Context, cfg config.Config, opts jobs.Options, stdou
 	}
 	logger.Info("suggestion set saved", "id", id, "suggestions", len(set.Suggestions), "conflicts", len(set.Conflicts))
 	if _, err := fmt.Fprintf(stdout, "Suggestion set %d\n\n", id); err != nil {
-		return err
+		return fmt.Errorf("write suggestion output: %w", err)
 	}
-	_, err = stdout.Write(learn.RenderText(set))
-	return err
+	if _, err := stdout.Write(learn.RenderText(set)); err != nil {
+		return fmt.Errorf("write suggestion output: %w", err)
+	}
+	return nil
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -163,13 +164,46 @@ func TestSuggestCommandCompanyFileSuppressesExistingRule(t *testing.T) {
 
 func TestSuggestCommandReposFlagReadsRepoRules(t *testing.T) {
 	cfgPath, _ := writeSuggestConfig(t)
-	reposDir := t.TempDir() // no checkouts: nothing to suppress, the flag must still be accepted
+	// One checkout of the fixture's web repo whose settings already allow git status, so
+	// the golden's "repo github.com/acme/web allow Bash(git status *)" (4ad6eaad6a00) goes.
+	reposDir := t.TempDir()
+	web := filepath.Join(reposDir, "web")
+	writeTestFile(t, filepath.Join(web, ".git", "config"), "[remote \"origin\"]\n\turl = git@github.com:acme/web.git\n")
+	writeTestFile(t, filepath.Join(web, ".claude", "settings.json"), `{"permissions":{"allow":["Bash(git status *)"]}}`)
+
 	r := runCLI(t, nil, "--config", cfgPath, "suggest", "--repos", reposDir)
 	if r.err != nil {
 		t.Fatalf("suggest --repos: %v (stderr %q)", r.err, r.stderr)
 	}
-	if !strings.Contains(r.stdout, "Suggestions (5)") {
-		t.Errorf("want all 5 suggestions with no repo rules:\n%s", r.stdout)
+	if !strings.Contains(r.stdout, "Suggestions (4)") {
+		t.Errorf("want 4 suggestions once the repo rule is suppressed:\n%s", r.stdout)
+	}
+	want := []string{"c1bb7b167f6e", "7162409974cc", "0f3929ad5d93", "1149916c7d65"}
+	if diff := cmp.Diff(want, suggestionIDs(r.stdout)); diff != "" {
+		t.Errorf("suggestion ids mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// suggestionIDs returns the ids of the suggestion lines of the text output, in order.
+func suggestionIDs(out string) []string {
+	var ids []string
+	for line := range strings.Lines(out) {
+		if m := suggestionLine.FindStringSubmatch(line); m != nil {
+			ids = append(ids, m[1])
+		}
+	}
+	return ids
+}
+
+var suggestionLine = regexp.MustCompile(`^  ([0-9a-f]{12})  `)
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -181,6 +215,7 @@ func TestSuggestCommandFailuresPrintNothingToStdout(t *testing.T) {
 		args []string
 	}{
 		{"company file missing", []string{"--config", cfgPath, "suggest", "--company-file", absent}},
+		{"repos dir missing", []string{"--config", cfgPath, "suggest", "--repos", filepath.Join(t.TempDir(), "absent")}},
 		{"config missing", []string{"--config", absent, "suggest"}},
 		{"positional argument", []string{"--config", cfgPath, "suggest", "extra"}},
 	}
@@ -194,6 +229,19 @@ func TestSuggestCommandFailuresPrintNothingToStdout(t *testing.T) {
 				t.Errorf("stdout = %q, want nothing", r.stdout)
 			}
 		})
+	}
+}
+
+func TestSuggestCommandOutputErrorIsWrapped(t *testing.T) {
+	cfgPath, _ := writeSuggestConfig(t)
+	var stderr syncBuffer
+	err := run(context.Background(), []string{"--config", cfgPath, "suggest"},
+		func(string) string { return "" }, strings.NewReader(""), failingWriter{}, &stderr)
+	if err == nil || code(err) != 1 {
+		t.Fatalf("err = %v, want exit 1", err)
+	}
+	if !strings.HasPrefix(err.Error(), "write suggestion output: ") {
+		t.Errorf("err = %v, want it wrapped as write suggestion output", err)
 	}
 }
 
