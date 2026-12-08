@@ -1,0 +1,32 @@
+# Build output
+/bin/
+/dist/
+*.test
+*.out
+coverage.*
+
+# Dwarpal runtime data and export output
+/dwarpal-out/
+*.db
+*.db-wal
+*.db-shm
+/dwarpal.yaml
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Go workspace
+go.work
+go.work.sum
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Claude Code personal settings
+.claude/settings.local.json

@@ -1,0 +1,11 @@
+# Default owner
+* @PramodTKodag
+
+# Guard files: changes need owner review
+/.golangci.yml            @PramodTKodag
+/internal/archtest/       @PramodTKodag
+/.github/                 @PramodTKodag
+/docs/adr/                @PramodTKodag
+/Makefile                 @PramodTKodag
+/.githooks/               @PramodTKodag
+/.claude/settings.json    @PramodTKodag

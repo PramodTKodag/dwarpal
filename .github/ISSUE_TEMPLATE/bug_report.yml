@@ -1,0 +1,39 @@
+name: Bug report
+description: Something does not work as documented
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problems: do not file here. See SECURITY.md.
+        Never paste tokens, telemetry payloads with emails, or file contents.
+  - type: input
+    id: version
+    attributes:
+      label: Dwarpal version
+      description: Output of `dwarpal version`
+    validations:
+      required: true
+  - type: input
+    id: claude-code-version
+    attributes:
+      label: Claude Code version
+      description: Output of `claude --version`
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Command run, expected result, actual result
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log output (redacted)
+      render: shell
