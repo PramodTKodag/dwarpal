@@ -45,7 +45,7 @@ Developer laptops (Claude Code)
 │ learn   accepted calls → generalize → gates → scope (state.db)   │
 │ replay  candidate rules × history → report, exit code            │
 │ export  managed-settings.json + merged .claude/settings.json     │
-│         → dwarpal-out/ with diff.patch and report.md             │
+│         → <out>/export-<ts>/ with diff.patch and report.md       │
 └──────────────────────────────────────────────────────────────────┘
         ▼
 Platform lead: repo files → PR per repo; company file → MDM
@@ -59,7 +59,23 @@ Platform lead: repo files → PR per repo; company file → MDM
 | `dwarpal token create` / `dwarpal token rotate` | Issue or rotate the write-only ingest token |
 | `dwarpal suggest` | Learn candidate rules and print a drift summary since the last export |
 | `dwarpal replay` | Test the candidate rules against history. Non-zero exit if any rule is over-broad |
-| `dwarpal export --repos <dir>` | Write the company file and merged repo files to `dwarpal-out/` |
+| `dwarpal export --repos <dir>` | Write the company file and merged repo files to `<out>/export-<timestamp>/` |
+| `dwarpal healthcheck` | Check `GET /healthz` over loopback, verifying TLS. Used as the container healthcheck |
+| `dwarpal version` | Print version, commit and build date |
+
+### Docker
+
+Dwarpal runs in Docker from day 1. A single multi-stage `Dockerfile` serves local runs, CI and release.
+
+- **Runtime image:** distroless static, non-root, `ENTRYPOINT ["/dwarpal"]`.
+- **`compose.yaml`** runs `serve` with:
+  - A named data volume.
+  - Read-only mounts for config and TLS.
+  - A read-only root filesystem.
+  - All capabilities dropped.
+  - A healthcheck.
+- **Analysis commands** run with `docker compose run --rm dwarpal <command>` against the same volume. Repos are mounted read-only, and the output directory is mounted.
+- **TLS in containers:** a container must use TLS to be reachable from outside. Plain HTTP is accepted only on loopback, and that rule is not relaxed for containers.
 
 `suggest`, `replay` and `export` run on the server host against the data directory. They take an exclusive file lock (`<data_dir>/jobs.lock`), so analysis jobs never run in parallel ([ADR 0005](adr/0005-sqlite-pure-go.md)).
 
@@ -67,6 +83,7 @@ Platform lead: repo files → PR per repo; company file → MDM
 
 ```yaml
 listen: ":4318"
+public_url: https://dwarpal.internal.example:4318   # what laptops send telemetry to; written into the company file by export
 tls:
   cert_file: /etc/dwarpal/tls.crt
   key_file: /etc/dwarpal/tls.key
@@ -236,12 +253,14 @@ Output is text, or JSON with `--format json`.
 `dwarpal export --repos <dir> [--company-file <path>] [--ingest-token-file <path>]` runs only when the latest replay of the current suggestion set passed.
 
 ```
-dwarpal-out/
+<out>/export-<YYYYMMDDTHHMMSSZ>/
   company/managed-settings.json
-  repos/<owner>/<repo>/.claude/settings.json
+  repos/<host>/<owner>/<repo>/.claude/settings.json
   diff.patch
   report.md
 ```
+
+Each run gets its own timestamped directory. Export writes into `<out>/.tmp-*` and then renames that directory into place. The temp directory sits on the same filesystem as `<out>`, so the rename also works when `<out>` is a Docker bind mount.
 
 ### Repo discovery
 
@@ -322,7 +341,7 @@ Every export is recorded in `state.db` (rules and content hash) for drift detect
   - 401 for a bad token.
   - 413 for an oversized body.
   - 503 for a busy store (retryable).
-- **Commands:** analysis commands exit non-zero with a single clear message, and never partially write `dwarpal-out/`. Writes go to a temp directory and are renamed into place.
+- **Commands:** analysis commands exit non-zero with a single clear message, and never leave a partial export folder. Writes go to a temp directory and are renamed into place.
 
 ## 9. Testing ([ADR 0013](adr/0013-testing-strategy.md))
 
@@ -330,7 +349,7 @@ Every export is recorded in `state.db` (rules and content hash) for drift detect
 - **Matcher conformance suite:** table tests derived from Claude Code's documented rule semantics, including compound commands, wildcard forms and path anchors.
 - **Golden files:** for suggest, replay and export output, from fixture traces in `testdata/`.
 - **Go native fuzzing:** for the OTLP decoder, the Bash splitter and the settings merge.
-- **CI:** `go test -race ./...`, golangci-lint, govulncheck.
+- **CI:** `CGO_ENABLED=0 go test ./...`, then `CGO_ENABLED=1 go test -race ./...` (the race detector needs cgo; shipped builds never use it), golangci-lint, govulncheck, and the container end-to-end test.
 
 ## 10. Code architecture and repository layout ([ADR 0017](adr/0017-pure-core-package-by-feature.md))
 
@@ -379,12 +398,12 @@ dwarpal/
 - **Core packages:**
   - `toolcall` and `repopath` import only the standard library.
   - `bashcmd` adds `mvdan.cc/sh/v3/syntax`.
-  - `rules` imports `bashcmd`.
+  - `rules` imports `bashcmd` and `toolcall`.
   - `redact` imports `toolcall`.
-  - `denylist` imports `rules`.
+  - `denylist` imports `rules`, `embed` and `go.yaml.in/yaml/v3`.
   - `learn` imports `rules`, `bashcmd`, `toolcall` and `denylist`.
   - `replay` imports `rules` and `toolcall`.
-  - `export` imports `rules`, `learn` and `replay` for their value types.
+  - `export` imports `rules`, `learn`, `replay` and `denylist` for their value types.
 - **Shell packages** may import core packages, never the reverse.
 - **Restricted imports:**
   - Only `store` imports `database/sql` and the SQLite driver.
@@ -414,7 +433,7 @@ Each check fails the build when a decision is undone.
 
 `archtest` fails on any internal package missing from its import table, so every new package must declare where it belongs. Its failure messages say how to fix the problem.
 
-Guard files (`.golangci.yml`, `internal/archtest/**`, CI workflows, `docs/adr/**`) are protected three ways:
+Guard files (`.golangci.yml`, `internal/archtest/**`, CI workflows, `.githooks/**`, `docs/adr/**`) are protected three ways:
 
 - Claude Code `Edit` deny rules.
 - `CODEOWNERS`.

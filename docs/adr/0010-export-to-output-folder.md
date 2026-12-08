@@ -11,15 +11,15 @@ Repos may already have a `.claude/settings.json` containing hooks, environment v
 
 `dwarpal export --repos <dir>` does the following:
 
-1. Finds checkouts by their `origin` remote.
+1. Finds checkouts by the `origin` remote, read from `.git/config`. It never runs `git`.
 2. Merges only the `permissions.allow`, `ask` and `deny` lists. It keeps all other keys and their order, and never removes human rules.
-3. Writes these files into `dwarpal-out/`:
-   - The company `managed-settings.json`.
-   - One merged settings file per repo.
+3. Writes a fresh `<out>/export-<YYYYMMDDTHHMMSSZ>/` folder for each run, containing:
+   - `company/managed-settings.json`.
+   - `repos/<host>/<owner>/<repo>/.claude/settings.json` for each repo.
    - `diff.patch`.
    - `report.md`.
 
-Output is written to a temp directory, then renamed into place. A human copies the files, opens PRs and ships the company file through MDM.
+Export refuses to run until a replay has passed (exit code 2). It writes to `<out>/.tmp-*` first, then renames the folder into place. The temp folder sits on the same filesystem as the target, so this also works when `<out>` is a Docker bind mount. A human copies the files, opens PRs and ships the company file through MDM.
 
 ## Consequences
 
