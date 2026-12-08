@@ -3,11 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"regexp"
 	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // syncBuffer is a bytes.Buffer safe for a writer goroutine and a reader goroutine.
@@ -91,5 +94,57 @@ func TestGlobalFlagsParse(t *testing.T) {
 	r := runCLI(t, nil, "--config", "x.yaml", "--log-level", "debug", "version")
 	if r.err != nil {
 		t.Fatalf("global flags: %v", r.err)
+	}
+}
+
+// writeConfig writes a loopback config with a fresh data dir and returns its path and the data dir.
+func writeConfig(t *testing.T) (path, dataDir string) {
+	t.Helper()
+	dir := t.TempDir()
+	dataDir = filepath.Join(dir, "data")
+	path = filepath.Join(dir, "dwarpal.yaml")
+	body := "listen: 127.0.0.1:0\ndata_dir: " + dataDir + "\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path, dataDir
+}
+
+func TestBadLogLevel(t *testing.T) {
+	cfgPath, _ := writeConfig(t)
+	r := runCLI(t, nil, "--config", cfgPath, "--log-level", "loud", "serve")
+	if r.err == nil || !strings.Contains(r.err.Error(), "--log-level") {
+		t.Fatalf("err = %v", r.err)
+	}
+}
+
+func TestServeStopsOnContextCancel(t *testing.T) {
+	cfgPath, _ := writeConfig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	var stdout, stderr syncBuffer
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{"--config", cfgPath, "serve"}, func(string) string { return "" },
+			strings.NewReader(""), &stdout, &stderr)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(stderr.String(), "dwarpal serving") {
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatalf("server did not start; stderr %q", stderr.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(stderr.String(), "no ingest token yet") {
+		t.Errorf("missing no-token warning; stderr %q", stderr.String())
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serve returned %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("serve did not stop")
 	}
 }
