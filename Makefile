@@ -23,11 +23,11 @@ lint:
 
 ## test: the suite as shipped, without cgo (ADR 0004)
 test:
-	CGO_ENABLED=0 $(GO) test ./...
+	CGO_ENABLED=0 $(GO) test -count=1 ./...
 
 ## race: the race detector needs cgo; only tests use it, release builds never do
 race:
-	CGO_ENABLED=1 $(GO) test -race ./...
+	CGO_ENABLED=1 $(GO) test -race -count=1 ./...
 
 ## build: static binary, no cgo (ADR 0004)
 build:

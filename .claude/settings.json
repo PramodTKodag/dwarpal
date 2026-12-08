@@ -11,6 +11,8 @@
       "Edit(/.github/**)",
       "Edit(/docs/adr/**)",
       "Edit(/Makefile)",
+      "Edit(/GNUmakefile)",
+      "Edit(/makefile)",
       "Edit(/.githooks/**)",
       "Edit(/.claude/settings.json)",
       "Read(**/.env)",
