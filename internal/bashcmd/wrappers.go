@@ -1,0 +1,110 @@
+package bashcmd
+
+import (
+	"slices"
+	"strings"
+)
+
+// wrapperEnd returns the index of the first word after any leading wrappers
+// (timeout, time, nice, nohup, stdbuf, command, builtin, noglob, bare xargs)
+// and their options, matching what Claude Code strips before matching.
+func wrapperEnd(words []string) int {
+	i := 0
+	for i < len(words) {
+		n := wrapperLen(words[i:])
+		if n == 0 {
+			break
+		}
+		i += n
+	}
+	return min(i, len(words))
+}
+
+// wrapperLen returns how many words the wrapper at w[0] consumes, or 0 if w[0] is not a wrapper.
+func wrapperLen(w []string) int {
+	switch w[0] {
+	case "nohup", "builtin", "noglob":
+		return 1
+	case "time":
+		return skipFlags(w, 1, nil)
+	case "command":
+		if len(w) > 1 && (w[1] == "-v" || w[1] == "-V") {
+			return 0 // a lookup, not a wrapper
+		}
+		return skipFlags(w, 1, nil)
+	case "nice":
+		return skipFlags(w, 1, []string{"-n", "--adjustment"})
+	case "stdbuf":
+		return skipFlags(w, 1, []string{"-i", "-o", "-e", "--input", "--output", "--error"})
+	case "timeout":
+		j := skipFlags(w, 1, []string{"-s", "-k", "--signal", "--kill-after"})
+		return j + 1 // the duration
+	case "xargs":
+		if len(w) > 1 && strings.HasPrefix(w[1], "-") {
+			return 0 // xargs with flags is a runner, not a wrapper
+		}
+		return 1
+	default:
+		return 0
+	}
+}
+
+// skipFlags skips "-x" style words from index j. Flags listed in withValue consume the next word too.
+func skipFlags(w []string, j int, withValue []string) int {
+	for j < len(w) && strings.HasPrefix(w[j], "-") {
+		if slices.Contains(withValue, w[j]) {
+			j++
+		}
+		j++
+	}
+	return j
+}
+
+// runners execute arbitrary other commands, so a prefix rule on them would allow anything.
+var runners = [][]string{
+	{"npx"}, {"bunx"}, {"pnpx"}, {"uvx"},
+	{"pnpm", "dlx"}, {"yarn", "dlx"},
+	{"docker", "exec"}, {"docker", "run"}, {"kubectl", "exec"}, {"devbox", "run"},
+	{"bash"}, {"sh"}, {"zsh"}, {"dash"}, {"ksh"}, {"fish"},
+	{"env"}, {"sudo"}, {"doas"}, {"eval"}, {"exec"}, {"source"}, {"."},
+	{"xargs"},
+	// interpreters run any script or expression
+	{"python"}, {"python2"}, {"python3"}, {"node"}, {"nodejs"}, {"deno"}, {"ruby"}, {"perl"},
+	{"php"}, {"lua"}, {"awk"}, {"gawk"}, {"osascript"}, {"pwsh"}, {"powershell"},
+	// subcommands that run arbitrary code, containers or API calls
+	{"npm", "exec"}, {"pnpm", "exec"}, {"yarn", "exec"}, {"bun", "x"},
+	{"go", "run"}, {"cargo", "run"},
+	{"docker", "compose", "exec"}, {"docker", "compose", "run"},
+	{"kubectl", "run"}, {"kubectl", "debug"},
+	{"git", "config"}, {"gh", "api"},
+}
+
+// neverGeneralize lists commands whose options can write files, run programs or change the
+// system, so no prefix rule is learned for them (find -exec, sort -o, rg --pre, date -s, ...) and
+// whose operands are not subcommands (rm build -rf ~).
+var neverGeneralize = []string{
+	"find", "sort", "rg", "uniq", "tree", "date",
+	"rm", "rmdir", "mv", "cp", "ln", "dd", "shred", "truncate", "tee", "chmod", "chown",
+	"ssh", "scp", "sftp", "rsync", "curl", "wget", "nc",
+}
+
+var findActions = []string{"-exec", "-execdir", "-ok", "-okdir", "-delete"}
+
+func isRunner(words []string) bool {
+	if len(words) == 0 {
+		return false
+	}
+	for _, r := range runners {
+		if len(words) >= len(r) && slices.Equal(words[:len(r)], r) {
+			return true
+		}
+	}
+	if words[0] == "find" {
+		for _, w := range words[1:] {
+			if slices.Contains(findActions, w) {
+				return true
+			}
+		}
+	}
+	return false
+}
