@@ -16,6 +16,12 @@ GOLANGCI_LINT ?= golangci-lint
 GOVULNCHECK   ?= govulncheck
 BIN           ?= bin/dwarpal
 FUZZTIME      ?= 30s
+# PKG is operator input: space-separated package patterns for test, race and fuzz. Each word is
+# shell-quoted before it reaches a shell line, so spaces or ';' cannot inject commands. check
+# always runs everything (see the override below).
+PKG           ?= ./...
+PKG_ARGS       = $(foreach p,$(PKG),'$(subst ','\'',$(p))')
+PKG_FORWARD    = '$(subst ','\'',$(PKG))'
 AIR_TIMEOUT   ?= 60
 DOCKER        ?= docker
 IMAGE         ?= ghcr.io/pramodtkodag/dwarpal:dev
@@ -52,11 +58,12 @@ help:
 ifeq ($(WRAP),yes)
 
 $(CONTAINER_TARGETS): $(DEV_STAMP)
-	$(DOCKER_RUN) $(DEV_IMAGE) make $@ FUZZTIME=$(FUZZTIME) AIR_TIMEOUT=$(AIR_TIMEOUT)
+	$(DOCKER_RUN) $(DEV_IMAGE) make $@ FUZZTIME=$(FUZZTIME) AIR_TIMEOUT=$(AIR_TIMEOUT) PKG=$(PKG_FORWARD)
 
 else
 
-## check: (container) everything CI runs; run before saying "done"
+## check: (container) everything CI runs; run before saying "done"; ignores PKG
+check: override PKG := ./...
 check: fmt-check lint test race build vuln
 
 ## fmt-check: (container) fail if any file needs gofmt
@@ -67,13 +74,13 @@ fmt-check:
 lint:
 	$(GOLANGCI_LINT) run ./...
 
-## test: (container) the suite as shipped, without cgo (ADR 0004)
+## test: (container) the suite as shipped, without cgo (ADR 0004); PKG=./internal/x limits the packages
 test:
-	CGO_ENABLED=0 $(GO) test -count=1 ./...
+	CGO_ENABLED=0 $(GO) test -count=1 $(PKG_ARGS)
 
-## race: (container) the race detector needs cgo; only tests use it, release builds never do
+## race: (container) the race detector needs cgo; only tests use it, release builds never do; PKG=./internal/x limits the packages
 race:
-	CGO_ENABLED=1 $(GO) test -race -count=1 ./...
+	CGO_ENABLED=1 $(GO) test -race -count=1 $(PKG_ARGS)
 
 ## build: (container) static binary, no cgo (ADR 0004)
 build:
@@ -87,9 +94,9 @@ vuln:
 hooks:
 	git config core.hooksPath .githooks
 
-## fuzz: (container) run every fuzz target for FUZZTIME each (not part of check)
+## fuzz: (container) run every fuzz target for FUZZTIME each (not part of check); PKG=./internal/x limits the packages
 fuzz:
-	@for pkg in $$($(GO) list ./...); do \
+	@for pkg in $$($(GO) list $(PKG_ARGS)); do \
 		for target in $$($(GO) test -list '^Fuzz' $$pkg | grep '^Fuzz'); do \
 			echo "fuzz $$pkg $$target"; \
 			CGO_ENABLED=0 $(GO) test $$pkg -run '^$$' -fuzz "^$$target$$" -fuzztime $(FUZZTIME) || exit 1; \
