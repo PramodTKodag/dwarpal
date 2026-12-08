@@ -49,6 +49,8 @@ Extract an interface at that specific seam only if one of these happens:
 - `.golangci.yml`
 - `Makefile` target `check`
 - `.github/CODEOWNERS`
+- `.githooks/commit-msg`
+- `.claude/settings.json`
 
 ## Alternatives rejected
 

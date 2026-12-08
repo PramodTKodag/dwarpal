@@ -322,6 +322,7 @@ package store
 
 var ErrBusy = errors.New("store busy")         // SQLITE_BUSY/LOCKED after busy_timeout
 var ErrNotFound = errors.New("not found")
+var ErrExists = errors.New("already exists")   // CreateIngestTokenHash when a hash is already stored
 var ErrInsecurePermissions = errors.New("insecure file permissions")
 
 type Store struct{ /* events, state *sql.DB */ }
@@ -339,7 +340,8 @@ func (s *Store) DeleteCallsBefore(ctx context.Context, cutoff time.Time) (int64,
 
 // Plan 1 — state.db
 func (s *Store) HMACKey(ctx context.Context) ([]byte, error)        // 32 bytes; generated with crypto/rand on first call, then stable
-func (s *Store) SetIngestTokenHash(ctx context.Context, hash [32]byte) error
+func (s *Store) CreateIngestTokenHash(ctx context.Context, hash [32]byte) error // atomic insert-if-absent; ErrExists if a hash is stored
+func (s *Store) SetIngestTokenHash(ctx context.Context, hash [32]byte) error     // replace (rotation)
 func (s *Store) IngestTokenHash(ctx context.Context) ([32]byte, error) // ErrNotFound if none
 
 // Plan 2 — state.db migration 00002_suggestion_sets.sql

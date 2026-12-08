@@ -1,0 +1,58 @@
+# Dwarpal ingest server.
+#
+# TLS is required here. dwarpal serves plain HTTP only on a loopback address (ADR 0012), and
+# loopback inside a container cannot be reached from outside it. So listen on ":4318" with TLS:
+#
+#   ./dwarpal.yaml   listen: ":4318"
+#                    data_dir: /var/lib/dwarpal
+#                    tls:
+#                      cert_file: /etc/dwarpal/tls/cert.pem
+#                      key_file: /etc/dwarpal/tls/key.pem
+#   ./tls/           cert.pem and key.pem, readable by uid 65532 (the image's nonroot user), e.g.
+#                    sudo chown 65532:65532 tls/key.pem && chmod 0400 tls/key.pem
+#
+# Operators:     DWARPAL_IMAGE=<release image> docker compose pull && docker compose up -d --no-build
+# Contributors:  docker compose up --build
+# First token:   docker compose run --rm dwarpal token create
+# Health:        docker compose exec dwarpal /dwarpal healthcheck
+#                (exec, not run: a one-off container has its own loopback, where nothing listens)
+services:
+  dwarpal:
+    image: ${DWARPAL_IMAGE:-ghcr.io/pramodtkodag/dwarpal:dev}
+    build: .
+    command: ["serve"]
+    ports:
+      # Host port defaults to 4318, the OTLP/HTTP port; set DWARPAL_PORT if a local collector holds it.
+      - "${DWARPAL_PORT:-4318}:4318"
+    volumes:
+      - dwarpal-data:/var/lib/dwarpal
+      - ./dwarpal.yaml:/etc/dwarpal/dwarpal.yaml:ro
+      - ./tls:/etc/dwarpal/tls:ro
+    read_only: true
+    # SQLite spills large sorts to temp files; the root filesystem is read-only, so give it a
+    # small private scratch space that cannot hold executables.
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,uid=65532,gid=65532,mode=0700
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    # The server drains in-flight requests for up to 10 s on SIGTERM; Docker's default 10 s grace
+    # would SIGKILL it mid-drain, before the WAL checkpoint. 20 s leaves room for the drain.
+    stop_grace_period: 20s
+    # Two concurrent OTLP decodes of a worst-case 4 MiB body peak near 2 x 442 MiB of heap. The
+    # container limit caps that; GOMEMLIMIT sits about 20% under it so the Go GC reclaims garbage
+    # before the kernel OOM-killer acts, leaving room for stacks, TLS buffers and the runtime.
+    mem_limit: 1g
+    environment:
+      GOMEMLIMIT: 800MiB
+    # DWARPAL_CONFIG is set in the image, so this probes the same config the server loads.
+    healthcheck:
+      test: ["CMD", "/dwarpal", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+      start_interval: 2s
+
+volumes:
+  dwarpal-data:

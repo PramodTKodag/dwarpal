@@ -20,3 +20,9 @@ Replay results are only trustworthy if Dwarpal's matcher behaves exactly like Cl
 ## Consequences
 
 - When Claude Code's rule semantics change, the conformance suite is updated first, then the matcher.
+
+## Enforced by
+
+- `Makefile` target `check`
+- `.github/workflows/ci.yml` (job `check`)
+- `.github/scripts/docker-e2e.sh` (container end-to-end test)

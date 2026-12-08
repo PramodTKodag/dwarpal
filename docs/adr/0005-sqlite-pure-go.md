@@ -54,6 +54,11 @@ Move analytics to DuckDB when any of these happen:
 - An interactive explorer is needed.
 - Encryption at rest is required.
 
+## Enforced by
+
+- `.golangci.yml` (depguard bans cgo SQLite and DuckDB drivers)
+- `internal/archtest` (only `store` imports `database/sql`)
+
 ## Alternatives rejected
 
 - **`mattn/go-sqlite3`:** needs cgo.

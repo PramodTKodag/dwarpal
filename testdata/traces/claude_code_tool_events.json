@@ -1,0 +1,78 @@
+{
+  "resourceLogs": [
+    {
+      "resource": {
+        "attributes": [
+          {"key": "service.name", "value": {"stringValue": "claude-code"}},
+          {"key": "user.email", "value": {"stringValue": "riya@acme.example"}},
+          {"key": "user.account_uuid", "value": {"stringValue": "acc-0001"}},
+          {"key": "vcs.repository.url.full", "value": {"stringValue": "git@github.com:acme/frontend.git"}}
+        ]
+      },
+      "scopeLogs": [
+        {
+          "scope": {"name": "com.anthropic.claude_code.events"},
+          "logRecords": [
+            {
+              "timeUnixNano": "1796202000000000000",
+              "attributes": [
+                {"key": "event.name", "value": {"stringValue": "tool_decision"}},
+                {"key": "session.id", "value": {"stringValue": "sess-1"}},
+                {"key": "tool_use_id", "value": {"stringValue": "toolu_01"}},
+                {"key": "tool_name", "value": {"stringValue": "Bash"}},
+                {"key": "decision", "value": {"stringValue": "accept"}},
+                {"key": "source", "value": {"stringValue": "user_temporary"}},
+                {"key": "permission_mode", "value": {"stringValue": "default"}},
+                {"key": "tool_parameters", "value": {"stringValue": "{\"bash_command\":\"npm\",\"full_command\":\"npm test\"}"}}
+              ]
+            },
+            {
+              "timeUnixNano": "1796202002000000000",
+              "attributes": [
+                {"key": "event.name", "value": {"stringValue": "tool_result"}},
+                {"key": "session.id", "value": {"stringValue": "sess-1"}},
+                {"key": "tool_use_id", "value": {"stringValue": "toolu_01"}},
+                {"key": "tool_name", "value": {"stringValue": "Bash"}},
+                {"key": "success", "value": {"boolValue": true}},
+                {"key": "duration_ms", "value": {"intValue": "1834"}},
+                {"key": "decision_type", "value": {"stringValue": "accept"}},
+                {"key": "decision_source", "value": {"stringValue": "user_temporary"}},
+                {"key": "tool_parameters", "value": {"stringValue": "{\"bash_command\":\"npm\",\"full_command\":\"npm test\"}"}}
+              ]
+            },
+            {
+              "timeUnixNano": "1796202005000000000",
+              "attributes": [
+                {"key": "event.name", "value": {"stringValue": "claude_code.tool_result"}},
+                {"key": "session.id", "value": {"stringValue": "sess-1"}},
+                {"key": "tool_use_id", "value": {"stringValue": "toolu_02"}},
+                {"key": "tool_name", "value": {"stringValue": "Edit"}},
+                {"key": "decision_type", "value": {"stringValue": "accept"}},
+                {"key": "decision_source", "value": {"stringValue": "config"}},
+                {"key": "tool_input", "value": {"stringValue": "{\"file_path\":\"/Users/riya/src/frontend/src/app.ts\",\"old_string\":\"const a = 1\",\"new_string\":\"const a = 2\"}"}}
+              ]
+            },
+            {
+              "timeUnixNano": "1796202006000000000",
+              "attributes": [
+                {"key": "event.name", "value": {"stringValue": "api_request"}},
+                {"key": "model", "value": {"stringValue": "claude-sonnet"}}
+              ]
+            },
+            {
+              "observedTimeUnixNano": "1796202007000000000",
+              "eventName": "claude_code.tool_decision",
+              "attributes": [
+                {"key": "session.id", "value": {"stringValue": "sess-1"}},
+                {"key": "tool_use_id", "value": {"stringValue": "toolu_03"}},
+                {"key": "tool_name", "value": {"stringValue": "Read"}},
+                {"key": "decision", "value": {"stringValue": "reject"}},
+                {"key": "source", "value": {"stringValue": "user_reject"}}
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
