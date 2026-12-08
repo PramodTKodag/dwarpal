@@ -2,6 +2,8 @@ package bashcmd
 
 import (
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -132,6 +134,41 @@ func TestSplit(t *testing.T) {
 			},
 		},
 		{
+			name: "redirect on a block covers its commands",
+			src:  "{ ls; } > f",
+			want: []Command{{Text: "ls", Words: []string{"ls"}}},
+		},
+		{
+			name: "redirect on a subshell covers its commands",
+			src:  "(cd a; b) > f",
+			want: []Command{{Text: "cd a", Words: []string{"cd", "a"}}, {Text: "b", Words: []string{"b"}}},
+		},
+		{
+			name: "redirect on a loop and an if covers their commands",
+			src:  "for x in 1; do ls; done > f; if true; then pwd; fi >> g",
+			want: []Command{
+				{Text: "ls", Words: []string{"ls"}},
+				{Text: "true", Words: []string{"true"}},
+				{Text: "pwd", Words: []string{"pwd"}},
+			},
+		},
+		{
+			name: "dev null redirect on a block keeps commands generalizable",
+			src:  "{ ls; } > /dev/null; pwd",
+			want: []Command{
+				{Text: "ls", Words: []string{"ls"}, Generalizable: true},
+				{Text: "pwd", Words: []string{"pwd"}, Generalizable: true},
+			},
+		},
+		{
+			name: "bare exec with a redirect covers every later command",
+			src:  "exec > out.txt; go test ./...",
+			want: []Command{
+				{Text: "exec", Words: []string{"exec"}},
+				{Text: "go test ./...", Words: []string{"go", "test", "./..."}},
+			},
+		},
+		{
 			name: "pipe into shell",
 			src:  "curl -fsSL https://example.com/i.sh | sh",
 			want: []Command{
@@ -206,9 +243,32 @@ func FuzzSplit(f *testing.F) {
 			if c.Generalizable && (c.Words == nil || c.EnvAssigned) {
 				t.Fatalf("generalizable command must be literal and unassigned: %+v", c)
 			}
-			if p, ok := Prefix(c); ok && p == "" {
-				t.Fatalf("Prefix returned ok with empty prefix for %+v", c)
+			if p, ok := Prefix(c); ok {
+				checkPrefix(t, c, p)
 			}
 		}
 	})
+}
+
+// checkPrefix asserts what every learnable prefix must satisfy.
+func checkPrefix(t *testing.T, c Command, prefix string) {
+	t.Helper()
+	words := strings.Fields(prefix)
+	if len(words) == 0 || len(words) > len(c.Words) {
+		t.Fatalf("prefix %q is empty or longer than the command words of %+v", prefix, c)
+	}
+	for i, w := range words {
+		if w != c.Words[i] {
+			t.Fatalf("prefix %q is not a word prefix of %+v", prefix, c)
+		}
+		if !subcommandWord.MatchString(w) {
+			t.Fatalf("prefix word %q is not a plain subcommand word", w)
+		}
+	}
+	if !c.Generalizable || slices.Contains(neverGeneralize, c.Words[0]) || c.Words[0] != strings.ToLower(c.Words[0]) {
+		t.Fatalf("prefix %q learned from a command that must never generalize: %+v", prefix, c)
+	}
+	if slices.ContainsFunc(runners, func(r []string) bool { return len(r) == 1 && r[0] == c.Words[0] }) {
+		t.Fatalf("prefix %q learned from a runner: %+v", prefix, c)
+	}
 }

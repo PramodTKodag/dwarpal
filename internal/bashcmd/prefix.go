@@ -33,6 +33,7 @@ var depthTable = []depthRule{
 	{[]string{"gh", "pr"}, 3}, {[]string{"gh", "run"}, 3}, {[]string{"go", "mod"}, 3},
 	{[]string{"npm", "run"}, 3}, {[]string{"pnpm", "run"}, 3}, {[]string{"poetry", "run"}, 3},
 	{[]string{"uv", "run"}, 3}, {[]string{"yarn", "run"}, 3},
+	{[]string{"uv", "tool"}, 3}, {[]string{"docker", "container"}, 3},
 }
 
 // subcommandWord matches words that can safely be part of a prefix: no flags,
@@ -43,10 +44,7 @@ var subcommandWord = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_:-]*$`)
 // "npm run test -- --watch". ok=false when c is not generalizable, is on the never-generalize
 // list, or its leading words don't form a safe prefix.
 func Prefix(c Command) (string, bool) {
-	if !c.Generalizable || len(c.Words) == 0 || !subcommandWord.MatchString(c.Words[0]) {
-		return "", false
-	}
-	if slices.Contains(neverGeneralize, c.Words[0]) {
+	if !c.Generalizable || len(c.Words) == 0 || !safeCommandName(c.Words[0]) {
 		return "", false
 	}
 	depth, known := lookupDepth(c.Words)
@@ -54,10 +52,25 @@ func Prefix(c Command) (string, bool) {
 		depth = 2
 	}
 	n := prefixLen(c.Words, depth)
-	if !acceptablePrefix(c.Words, n, depth, known) {
+	// A prefix must reach exactly its depth: "git" or "uv run" alone would become a rule for
+	// every subcommand, and "git -C dir status" must not become "git *".
+	if n != depth {
+		return "", false
+	}
+	// An unknown command's first argument must be a subcommand, not another program to run.
+	if !known && isProgramName(c.Words[1]) {
 		return "", false
 	}
 	return strings.Join(c.Words[:n], " "), true
+}
+
+// safeCommandName rejects names that cannot be matched reliably against the command lists:
+// non-subcommand words, never-generalized tools, and any uppercase letter (case-insensitive
+// file systems resolve "RM" to rm).
+func safeCommandName(name string) bool {
+	return subcommandWord.MatchString(name) &&
+		name == strings.ToLower(name) &&
+		!slices.Contains(neverGeneralize, name)
 }
 
 // prefixLen counts the leading words, up to depth, that can be part of a prefix.
@@ -67,21 +80,6 @@ func prefixLen(words []string, depth int) int {
 		n++
 	}
 	return n
-}
-
-// acceptablePrefix rejects prefixes that would allow more than the command the user ran.
-func acceptablePrefix(words []string, n, depth int, known bool) bool {
-	// A bare command name is only a safe prefix for a known read-only tool (depth 1); for
-	// "git", "go" or an unknown "rm" it would become a rule for every subcommand.
-	if n == 1 && depth > 1 {
-		return false
-	}
-	// A known CLI must reach its depth or end there; "git -C dir status" must not become "git *".
-	if known && n < depth && n < len(words) {
-		return false
-	}
-	// An unknown command needs a subcommand-like first argument.
-	return known || n > 1
 }
 
 func lookupDepth(words []string) (int, bool) {

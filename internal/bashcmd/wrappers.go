@@ -77,7 +77,20 @@ var runners = [][]string{
 	{"docker", "compose", "exec"}, {"docker", "compose", "run"},
 	{"kubectl", "run"}, {"kubectl", "debug"},
 	{"git", "config"}, {"gh", "api"},
+	// aliases and subcommands that execute a package, extension, hook or external tool
+	{"npm", "x"}, {"npm", "explore"}, {"npm", "init"}, {"npm", "create"},
+	{"yarn", "create"}, {"yarn", "node"}, {"pnpm", "create"}, {"bun", "exec"}, {"bun", "create"},
+	{"uv", "tool", "run"}, {"docker", "container", "run"}, {"docker", "container", "exec"},
+	{"gh", "extension"}, {"gh", "ext"}, {"gh", "alias"},
+	{"git", "submodule"}, {"git", "bisect"}, {"git", "filter-branch"},
+	{"git", "difftool"}, {"git", "mergetool"},
 }
+
+// scriptRunners are commands whose third word is the program they run ("uv run python x.py").
+var scriptRunners = [][]string{{"uv", "run"}, {"poetry", "run"}}
+
+// execVerbs are subcommand words that run another program.
+var execVerbs = []string{"run", "exec", "x", "dlx", "shell", "eval", "foreach"}
 
 // neverGeneralize lists commands whose options can write files, run programs or change the
 // system, so no prefix rule is learned for them (find -exec, sort -o, rg --pre, date -s, ...) and
@@ -86,6 +99,11 @@ var neverGeneralize = []string{
 	"find", "sort", "rg", "uniq", "tree", "date",
 	"rm", "rmdir", "mv", "cp", "ln", "dd", "shred", "truncate", "tee", "chmod", "chown",
 	"ssh", "scp", "sftp", "rsync", "curl", "wget", "nc",
+	// options that run commands (sed -e 1e, tar --to-command, zip -T, psql -c) or signal many processes
+	"sed", "tar", "zip", "unzip", "psql", "mysql", "sqlite3", "kill", "pkill", "killall",
+	// run another program as an argument
+	"su", "pkexec", "setsid", "flock", "watch", "strace", "chroot", "nsenter", "unshare",
+	"parallel", "systemd-run", "bundle", "pipx", "nix", "mise", "dotnet", "swift",
 }
 
 var findActions = []string{"-exec", "-execdir", "-ok", "-okdir", "-delete"}
@@ -99,6 +117,9 @@ func isRunner(words []string) bool {
 			return true
 		}
 	}
+	if runsProgramArgument(words) {
+		return true
+	}
 	if words[0] == "find" {
 		for _, w := range words[1:] {
 			if slices.Contains(findActions, w) {
@@ -107,4 +128,27 @@ func isRunner(words []string) bool {
 		}
 	}
 	return false
+}
+
+// runsProgramArgument reports whether words is "uv run <program>" or "poetry run <program>"
+// where the program is a shell, interpreter, runner or never-generalized tool.
+func runsProgramArgument(words []string) bool {
+	for _, r := range scriptRunners {
+		if len(words) > len(r) && slices.Equal(words[:len(r)], r) {
+			rest := words[len(r):]
+			return isRunner(rest) || slices.Contains(neverGeneralize, rest[0])
+		}
+	}
+	return false
+}
+
+// isProgramName reports whether w names a program the package already treats specially.
+func isProgramName(w string) bool {
+	if slices.Contains(neverGeneralize, w) || slices.Contains(execVerbs, w) {
+		return true
+	}
+	if slices.ContainsFunc(runners, func(r []string) bool { return r[0] == w }) {
+		return true
+	}
+	return slices.ContainsFunc(depthTable, func(r depthRule) bool { return r.words[0] == w })
 }

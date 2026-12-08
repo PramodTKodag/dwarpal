@@ -5,6 +5,7 @@ package bashcmd
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -14,10 +15,14 @@ import (
 type Command struct {
 	// Text is the source of the remaining words, for display and matching only. It drops
 	// redirects, env assignments and wrappers, so it must never be used to build an exact rule.
-	Text          string
-	Words         []string // literal words; nil if any word is non-literal
-	EnvAssigned   bool     // leading VAR=value present
-	Generalizable bool     // false if substitution, eval, redirect to file, pipe into shell, sudo, env assignment, wrapper/runner (npx, docker exec, bash -c, sh -c, xargs with flags, find -exec/-delete)
+	Text        string
+	Words       []string // literal words; nil if any word is non-literal
+	EnvAssigned bool     // leading VAR=value present
+	// Generalizable is necessary but not sufficient to learn a rule: callers must use Prefix,
+	// which also applies the depth table, the never-generalize list and the subcommand checks.
+	// It is false if substitution, eval, redirect to file, pipe into shell, sudo, env assignment,
+	// wrapper/runner (npx, docker exec, bash -c, sh -c, xargs with flags, find -exec/-delete).
+	Generalizable bool
 }
 
 // ErrUnparseable is returned when src is not valid bash.
@@ -30,18 +35,54 @@ func Split(src string) ([]Command, error) {
 	if err != nil {
 		return nil, fmt.Errorf("split: %w", ErrUnparseable)
 	}
-	var cmds []Command
-	syntax.Walk(file, func(node syntax.Node) bool {
-		stmt, ok := node.(*syntax.Stmt)
-		if !ok || stmt.Cmd == nil {
-			return true
-		}
-		if c, ok := fromStmt(src, stmt); ok {
-			cmds = append(cmds, c)
+	sp := &splitter{src: src, redirected: map[*syntax.Stmt]bool{}}
+	syntax.Walk(file, sp.visit)
+	return sp.cmds, nil
+}
+
+// splitter collects commands during one pre-order walk. Pre-order matters: an enclosing
+// statement is visited before the statements inside it, and earlier commands before later ones.
+type splitter struct {
+	src  string
+	cmds []Command
+	// redirected holds statements inside a compound statement whose output goes to a file,
+	// such as "{ ls; } > f" or "for x in a; do ls; done > f".
+	redirected map[*syntax.Stmt]bool
+	// stdoutMoved is set once a bare "exec > f" has redirected every later command.
+	stdoutMoved bool
+}
+
+func (sp *splitter) visit(node syntax.Node) bool {
+	stmt, ok := node.(*syntax.Stmt)
+	if !ok || stmt.Cmd == nil {
+		return true
+	}
+	sp.markRedirectedChildren(stmt)
+	c, ok := fromStmt(sp.src, stmt)
+	if !ok {
+		return true
+	}
+	if sp.redirected[stmt] || sp.stdoutMoved {
+		c.Generalizable = false
+	}
+	if slices.Equal(c.Words, []string{"exec"}) {
+		sp.stdoutMoved = true // "exec > f" or "exec 3>f" changes where every later command writes
+	}
+	sp.cmds = append(sp.cmds, c)
+	return true
+}
+
+// markRedirectedChildren marks every statement inside a compound statement that writes a file.
+func (sp *splitter) markRedirectedChildren(stmt *syntax.Stmt) {
+	if _, isCall := stmt.Cmd.(*syntax.CallExpr); isCall || !writesFile(stmt.Redirs) {
+		return
+	}
+	syntax.Walk(stmt.Cmd, func(node syntax.Node) bool {
+		if inner, ok := node.(*syntax.Stmt); ok {
+			sp.redirected[inner] = true
 		}
 		return true
 	})
-	return cmds, nil
 }
 
 // fromStmt converts one statement into a Command. Compound statements (if, for,
