@@ -281,19 +281,27 @@ func denyChecks(p Params) []denyCheck {
 }
 
 // denyConflicts is gate 3: the candidate conflicts with every deny rule that blocks any of
-// its evidence units. A broader rule with a narrower deny is safe, because deny wins.
-// Each deny rule is reported once per candidate.
+// its evidence units, or that cannot be checked against one ("/p" in the company file, "./p",
+// "//p" against a relative path), because such a deny may block it. A broader rule with a
+// narrower deny is safe, because deny wins. Each deny rule is reported once per candidate.
 func denyConflicts(c candidate, checks []denyCheck) []Conflict {
 	var out []Conflict
 	for _, d := range checks {
 		if slices.ContainsFunc(out, func(x Conflict) bool { return x.DenyRule == d.rule }) {
 			continue
 		}
-		if slices.ContainsFunc(c.units, func(u toolcall.Call) bool { return rules.Evaluate(d.layers, u).Outcome == rules.OutcomeDeny }) {
+		if slices.ContainsFunc(c.units, func(u toolcall.Call) bool { return mayDeny(d.layers, u) }) {
 			out = append(out, Conflict{Candidate: c.rule, DenyRule: d.rule, Reason: d.reason})
 		}
 	}
 	return out
+}
+
+// mayDeny reports whether a deny rule in l denies the unit or cannot be checked against it.
+func mayDeny(l rules.Layers, unit toolcall.Call) bool {
+	res := rules.Evaluate(l, unit)
+	return res.Outcome == rules.OutcomeDeny ||
+		slices.ContainsFunc(res.Unverifiable, func(sr rules.ScopedRule) bool { return sr.Behavior == rules.Deny })
 }
 
 // suggestions turns the passed candidates into sorted suggestions with evidence.

@@ -384,6 +384,35 @@ func TestLearnExistingDenyConflict(t *testing.T) {
 			want:     func(*testing.T) []Conflict { return nil },
 			suggests: []string{web + " allow Bash(make deploy *)"},
 		},
+		{
+			name: "an unverifiable company deny conflicts",
+			existing: func(t *testing.T) rules.Layers {
+				return rules.Layers{}.Add(companyRule(t, rules.Deny, "Edit(/infra/**)"))
+			},
+			calls: three(web, edit("infra/main.tf")),
+			want: func(t *testing.T) []Conflict {
+				return []Conflict{{Candidate: repoRule(t, web, rules.Allow, "Edit(/infra/main.tf)"), DenyRule: mustRule(t, "Edit(/infra/**)"), Reason: reasonExistingCompanyDeny}}
+			},
+		},
+		{
+			name: "an unverifiable repo deny conflicts",
+			existing: func(t *testing.T) rules.Layers {
+				return rules.Layers{}.Add(repoRule(t, web, rules.Deny, "Edit(./secrets/**)"))
+			},
+			calls: three(web, edit("secrets/a.txt")),
+			want: func(t *testing.T) []Conflict {
+				return []Conflict{{Candidate: repoRule(t, web, rules.Allow, "Edit(/secrets/a.txt)"), DenyRule: mustRule(t, "Edit(./secrets/**)"), Reason: reasonExistingRepoDeny}}
+			},
+		},
+		{
+			name: "a verifiable deny that does not match does not conflict",
+			existing: func(t *testing.T) rules.Layers {
+				return rules.Layers{}.Add(repoRule(t, web, rules.Deny, "Edit(/secrets/**)"))
+			},
+			calls:    three(web, edit("docs/a.md")),
+			want:     func(*testing.T) []Conflict { return nil },
+			suggests: []string{web + " allow Edit(/docs/a.md)"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -405,6 +434,23 @@ func TestLearnExistingDenyConflict(t *testing.T) {
 				t.Errorf("suggestions mismatch (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+func TestLearnUnverifiableDenyListEntryConflicts(t *testing.T) {
+	p := params()
+	p.Deny = []denylist.Entry{{Rule: mustRule(t, "Edit(/infra/**)"), Reason: "Infrastructure is managed elsewhere."}}
+	calls := []toolcall.Call{approved("u1", web, edit("infra/a.tf")), approved("u2", web, edit("infra/b.tf")), approved("u3", web, edit("infra/c.tf"))}
+	set, err := Learn(seq(calls), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Conflict{{Candidate: repoRule(t, web, rules.Allow, "Edit(/infra/**)"), DenyRule: mustRule(t, "Edit(/infra/**)"), Reason: "Infrastructure is managed elsewhere."}}
+	if diff := cmp.Diff(want, set.Conflicts); diff != "" {
+		t.Errorf("conflicts mismatch (-want +got):\n%s", diff)
+	}
+	if len(set.Suggestions) != 0 {
+		t.Errorf("conflicting candidates were suggested: %+v", set.Suggestions)
 	}
 }
 
