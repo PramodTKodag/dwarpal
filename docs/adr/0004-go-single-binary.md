@@ -20,6 +20,12 @@ The target user installs Dwarpal on one server or laptop and wants a five-minute
 - Trivial cross-compilation and install via Homebrew, Docker or direct download.
 - Every dependency must be pure Go.
 
+## Enforced by
+
+- `Makefile` target `build` (`CGO_ENABLED=0`)
+- `.golangci.yml` (depguard bans cgo drivers)
+- `.github/workflows/ci.yml`
+
 ## Alternatives rejected
 
 - **TypeScript or Python:** a runtime install and a weaker single-binary story.

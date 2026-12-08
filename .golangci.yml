@@ -1,0 +1,92 @@
+# Guard file (ADR 0017). Changes need owner review; agents must not edit it.
+version: "2"
+
+run:
+  go: "1.26"
+  tests: true
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - depguard
+    - errorlint
+    - forbidigo
+    - gocyclo
+    - gosec
+    - misspell
+    - nolintlint
+  settings:
+    gocyclo:
+      min-complexity: 15
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    depguard:
+      rules:
+        banned-modules:
+          list-mode: lax
+          files:
+            - $all
+          deny:
+            - pkg: github.com/mattn/go-sqlite3
+              desc: cgo SQLite is banned (ADRs 0004, 0005); use modernc.org/sqlite in internal/store
+            - pkg: github.com/marcboeker/go-duckdb
+              desc: DuckDB needs cgo and a superseding ADR (ADR 0005 upgrade triggers)
+            - pkg: github.com/duckdb/duckdb-go
+              desc: DuckDB needs cgo and a superseding ADR (ADR 0005 upgrade triggers)
+            - pkg: mvdan.cc/sh/v3/interp
+              desc: Dwarpal parses shell and never executes it (ADR 0008); use mvdan.cc/sh/v3/syntax
+            - pkg: github.com/sirupsen/logrus
+              desc: use log/slog
+            - pkg: go.uber.org/zap
+              desc: use log/slog
+            - pkg: github.com/rs/zerolog
+              desc: use log/slog
+            - pkg: io/ioutil
+              desc: deprecated; use io and os
+            - pkg: go.opentelemetry.io/proto/otlp/collector
+              desc: pulls in gRPC; decode into go.opentelemetry.io/proto/otlp/logs/v1 LogsData instead
+    forbidigo:
+      analyze-types: true
+      forbid:
+        # [core] patterns apply to pure core packages only; shell paths are excluded below.
+        - pattern: ^time\.(Now|Since|Until|Sleep|After|AfterFunc|Tick|NewTimer|NewTicker)$
+          msg: "[core] core packages are pure: take time as a parameter (learn.Params.Now) instead of reading the clock"
+        - pattern: ^os\.
+          msg: "[core] core packages do no I/O: move this to config, store, ingest, jobs or cmd"
+        - pattern: ^(rand|exec)\.
+          msg: "[core] core packages are deterministic and never run processes"
+        # Zero outbound network (design section 7), everywhere outside tests.
+        - pattern: ^http\.(Get|Head|Post|PostForm|DefaultClient|DefaultTransport|Client|Transport|NewRequest|NewRequestWithContext)$
+          msg: Dwarpal makes no outbound network calls; it only receives telemetry
+        - pattern: ^(net|tls)\.(Dial|DialTimeout|DialTCP|DialUDP|DialIP|DialUnix|Dialer|DialWithDialer)$
+          msg: Dwarpal makes no outbound network calls; it only receives telemetry
+  exclusions:
+    generated: strict
+    presets:
+      - std-error-handling
+    rules:
+      - path: ^(internal/(config|store|ingest|jobs|archtest)|cmd/dwarpal)/
+        linters:
+          - forbidigo
+        text: \[core\]
+      # The container healthcheck is the one loopback-only HTTP client (contracts, "Health").
+      - path: ^cmd/dwarpal/healthcheck\.go$
+        linters:
+          - forbidigo
+        text: no outbound network calls
+      - path: _test\.go$
+        linters:
+          - forbidigo
+          - gosec
+          - gocyclo
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/PramodTKodag/dwarpal

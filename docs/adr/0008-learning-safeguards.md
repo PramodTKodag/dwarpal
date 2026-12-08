@@ -28,6 +28,11 @@ Learning allow rules from telemetry can be poisoned: one developer, or a stolen 
 
 - Small teams with fewer than three active developers get few suggestions until they lower `min_developers`.
 
+## Enforced by
+
+- `internal/archtest` (bans `mvdan.cc/sh/v3/interp` and `expand`)
+- `.golangci.yml` (depguard bans `interp`)
+
 ## Alternatives rejected
 
 - **LLM-based generalization:** non-deterministic and hard to audit.

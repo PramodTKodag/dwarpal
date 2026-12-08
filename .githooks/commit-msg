@@ -1,0 +1,14 @@
+#!/bin/sh
+# Guard file. Rejects AI attribution in commit messages (owner rule; docs/design.md section 10).
+# Usage: commit-msg <message-file>. CI runs it over every commit message in a pull request.
+set -eu
+
+msg_file="$1"
+pattern='^[[:space:]]*(assisted-by|generated-by|claude-session)[[:space:]]*:|^[[:space:]]*co-authored-by:.*(claude|anthropic|openai|copilot|chatgpt|gemini|cursor|codex)|generated (with|by) .*(claude|copilot|chatgpt|gemini|codex)|noreply@anthropic\.com'
+
+if grep -Eiq -- "$pattern" "$msg_file"; then
+	echo "commit-msg: AI attribution is not allowed in this repository:" >&2
+	grep -Ein -- "$pattern" "$msg_file" >&2
+	echo "Remove the line(s) above and commit again." >&2
+	exit 1
+fi

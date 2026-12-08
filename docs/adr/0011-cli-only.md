@@ -23,3 +23,8 @@ There is no web UI. Drift is reported by `suggest`, and `cron` can schedule it.
 
 - Smaller attack surface and a faster build.
 - A web review UI, notifications and auto-PRs remain candidates for paid features.
+
+## Enforced by
+
+- `internal/archtest` (only `ingest` and `cmd/dwarpal` import `net/http`; only `cmd/dwarpal` imports cobra)
+- `.golangci.yml` (forbidigo bans outbound HTTP clients and dialing)
