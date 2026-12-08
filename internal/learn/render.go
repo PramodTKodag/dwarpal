@@ -88,7 +88,7 @@ func scoped(sr rules.ScopedRule) string {
 	if sr.Scope.Kind == rules.ScopeRepo {
 		scope = "repo " + safeText(sr.Scope.Repo)
 	}
-	return fmt.Sprintf("%s %s %s", scope, sr.Behavior, safeText(sr.Rule.String()))
+	return fmt.Sprintf("%s %s %s", scope, safeText(string(sr.Behavior)), safeText(sr.Rule.String()))
 }
 
 // cappedNames joins up to maxListedTools drift tool names and counts the rest.
@@ -103,17 +103,28 @@ func cappedNames(names []string) string {
 	return strings.Join(shown, ", ")
 }
 
-// driftName escapes a sender-chosen tool name after cutting it to maxNameRunes runes.
+// driftName escapes a sender-chosen tool name after cutting it to maxNameRunes characters.
+// A character is a rune or one invalid byte, so the cut never splits a rune and an invalid
+// byte stays visible as its \xNN escape.
 func driftName(name string) string {
-	if utf8.RuneCountInString(name) > maxNameRunes {
-		name = string([]rune(name)[:maxNameRunes-1]) + "…"
+	chars, cut := 0, 0
+	for end := 0; end < len(name); chars++ {
+		if chars == maxNameRunes-1 {
+			cut = end
+		}
+		_, size := utf8.DecodeRuneInString(name[end:])
+		end += size
+	}
+	if chars > maxNameRunes {
+		return safeText(name[:cut]) + "…"
 	}
 	return safeText(name)
 }
 
-// safeText makes call-derived text safe to print on one terminal line: every rune that is
+// safeText makes call-derived text safe to print on one terminal line. Every rune that is
 // not graphic (controls, line separators, zero-width and bidi formatting runes) becomes
-// \uXXXX, and every invalid UTF-8 byte becomes \xNN.
+// \uXXXX, or \UXXXXXXXX above the basic plane; every invalid UTF-8 byte becomes \xNN; and a
+// backslash becomes \\, so literal text can never pass for an escape.
 func safeText(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
@@ -121,6 +132,8 @@ func safeText(s string) string {
 		switch {
 		case r == utf8.RuneError && size == 1:
 			fmt.Fprintf(&b, `\x%02x`, s[i])
+		case r == '\\':
+			b.WriteString(`\\`)
 		case unicode.IsGraphic(r):
 			b.WriteRune(r)
 		case r > 0xFFFF:
