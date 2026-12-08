@@ -17,16 +17,21 @@ var (
 	readTools = []string{"Read", "Grep", "Glob"}
 	editTools = []string{"Edit", "Write", "NotebookEdit", "MultiEdit"}
 
-	// webHost is the only host shape learned: lowercase DNS labels with at least one dot.
-	// It keeps masked ("***"), wildcard and malformed hosts out of WebFetch rules.
-	webHost = regexp.MustCompile(`^[a-z0-9-]+(\.[a-z0-9-]+)+$`)
+	// webHost is the only host shape learned: lowercase DNS labels with at least one dot and
+	// a last label that starts with a letter. It keeps masked ("***"), wildcard, malformed and
+	// IP-literal hosts (169.254.169.254) out of WebFetch rules.
+	webHost = regexp.MustCompile(`^([a-z0-9-]+\.)+[a-z][a-z0-9-]*$`)
+
+	// agentControlDirs hold the agent's own permissions (.claude) and git hooks (.git). An Edit
+	// rule there would let the agent raise its own permissions or run code, so it is never learned.
+	agentControlDirs = []string{".claude", ".git"}
 )
 
 // pathMetachars are glob, gitignore and rule-syntax characters. A path holding one can't be
 // written as a literal rule (a masked "***" segment would become a wildcard), so it is skipped.
 const pathMetachars = `*?[]{}!#\()`
 
-// maxSampleBytes bounds each evidence sample; commands arrive masked but unbounded.
+// maxSampleBytes bounds each evidence sample (see tally.add); commands arrive masked but unbounded.
 const maxSampleBytes = 200
 
 // observation is one rule a trusted call supports, plus the unit of the call it came
@@ -64,7 +69,7 @@ func dirFiles(all []toolcall.Call, trusted []int) map[dirKey]int {
 	for _, i := range trusted {
 		c := all[i]
 		tool, ok := pathTool(c.ToolName)
-		if !ok || !learnablePath(c) {
+		if !ok || !learnablePath(c) || editsAgentControl(tool, c.RepoPath) {
 			continue
 		}
 		dir, _, nested := strings.Cut(c.RepoPath, "/")
@@ -102,6 +107,22 @@ func learnablePath(c toolcall.Call) bool {
 	// The deny check matches the absolute path, so a row whose repo path is not the end of
 	// its file path could slip a denied file past it.
 	return strings.HasSuffix(path.Clean(strings.ReplaceAll(c.FilePath, `\`, "/")), "/"+rel)
+}
+
+// editsAgentControl reports whether an Edit-family rule would name a path with a .claude or .git
+// segment at any depth, compared case-insensitively for case-insensitive file systems. Read rules
+// stay learnable. A parent glob such as Edit(/packages/**) still covers nested agent control
+// dirs; blocking those at runtime needs deny-list entries (owner follow-up).
+func editsAgentControl(tool, rel string) bool {
+	if tool != "Edit" {
+		return false
+	}
+	for seg := range strings.SplitSeq(rel, "/") {
+		if slices.ContainsFunc(agentControlDirs, func(d string) bool { return strings.EqualFold(seg, d) }) {
+			return true
+		}
+	}
+	return false
 }
 
 // unsafePathRune reports runes that can hide or spoof what a path rule names.
@@ -144,7 +165,7 @@ func generalizeBash(c toolcall.Call) []observation {
 		}
 		unit := c
 		unit.Command = cmd.Text
-		out = append(out, observation{rule: r, unit: unit, sample: boundSample(cmd.Text)})
+		out = append(out, observation{rule: r, unit: unit, sample: cmd.Text})
 	}
 	return out
 }
@@ -176,14 +197,14 @@ func generalizeMCP(c toolcall.Call) []observation {
 // otherwise the exact /<path>. Root files stay exact, so "/**" is never produced.
 func generalizePath(c toolcall.Call, files map[dirKey]int, minFiles int) []observation {
 	tool, ok := pathTool(c.ToolName)
-	if !ok || !learnablePath(c) {
+	if !ok || !learnablePath(c) || editsAgentControl(tool, c.RepoPath) {
 		return nil
 	}
 	spec := "/" + c.RepoPath
 	if dir, _, nested := strings.Cut(c.RepoPath, "/"); nested && files[dirKey{c.Repo, tool, dir}] >= minFiles {
 		spec = "/" + dir + "/**" // never "/**": dir is always a real top-level directory
 	}
-	return []observation{{rule: rules.Rule{Tool: tool, Specifier: spec}, unit: c, sample: boundSample(c.RepoPath)}}
+	return []observation{{rule: rules.Rule{Tool: tool, Specifier: spec}, unit: c, sample: c.RepoPath}}
 }
 
 // boundSample cuts s to at most maxSampleBytes on a rune boundary.

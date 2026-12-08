@@ -202,6 +202,30 @@ func TestLearnGates(t *testing.T) {
 			},
 			want: func(*testing.T) []rules.ScopedRule { return nil },
 		},
+		{
+			name:  "a rule removed in one repo is never promoted to the company file",
+			calls: slices.Concat(three(web, sh("git status")), three(api, sh("git status"))),
+			tweak: func(t *testing.T, p *Params) {
+				p.HumanRemoved = []rules.ScopedRule{repoRule(t, web, rules.Allow, "Bash(git status *)")}
+			},
+			want: func(t *testing.T) []rules.ScopedRule {
+				return []rules.ScopedRule{repoRule(t, api, rules.Allow, "Bash(git status *)")}
+			},
+		},
+		{
+			name: "a tool_use_id both approved and rejected is not evidence",
+			calls: func() []toolcall.Call {
+				var cs []toolcall.Call
+				for i, c := range three(web, sh("make deploy")) {
+					c.ToolUseID = "toolu_" + string(rune('1'+i))
+					cs = append(cs, c)
+				}
+				r := rejected("u3", web, sh("make deploy"))
+				r.ToolUseID = "toolu_3"
+				return append(cs, r)
+			}(),
+			want: func(*testing.T) []rules.ScopedRule { return nil },
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -241,6 +265,9 @@ func TestLearnGeneralization(t *testing.T) {
 			three(web, toolcall.Call{ToolName: "WebFetch", URLDomain: "github.com."}),
 			three(web, toolcall.Call{ToolName: "WebFetch", URLDomain: "git hub.com"}),
 			three(web, toolcall.Call{ToolName: "WebFetch"}),
+			three(web, toolcall.Call{ToolName: "WebFetch", URLDomain: "169.254.169.254"}),
+			three(web, toolcall.Call{ToolName: "WebFetch", URLDomain: "10.0.0.1"}),
+			three(web, toolcall.Call{ToolName: "WebFetch", URLDomain: "example.123"}),
 		), nil},
 		{"mcp exact tool", three(web, toolcall.Call{ToolName: "mcp__github__create_pr"}), []string{web + " allow mcp__github__create_pr"}},
 		{"mcp server-level or wildcard names are not learned", slices.Concat(
@@ -273,6 +300,18 @@ func TestLearnGeneralization(t *testing.T) {
 		{"calls without a repo are never used", three("", sh("git status")), nil},
 		{"company floor at enough repos", slices.Concat(three(web, sh("git status"))[:2], three(api, sh("git status"))[:2]), []string{"company allow Bash(git status *)"}},
 		{"a repo below min developers does not count toward the company floor", slices.Concat(three(web, sh("git status")), three(api, sh("git status"))[:1]), []string{web + " allow Bash(git status *)"}},
+		{"edits under .claude or .git are never learned", slices.Concat(
+			three(web, edit(".claude/settings.json")), three(web, edit(".git/hooks/pre-commit")),
+			three(web, edit("pkg/.claude/settings.local.json")), three(web, edit(".Claude/settings.json")), three(web, edit(".GIT/config")),
+			three(web, toolcall.Call{ToolName: "Write", FilePath: "/x/web/.git/hooks/post-checkout", RepoPath: ".git/hooks/post-checkout"}),
+			three(web, toolcall.Call{ToolName: "NotebookEdit", FilePath: "/x/web/.claude/n.ipynb", RepoPath: ".claude/n.ipynb"}),
+		), nil},
+		{"no dir glob is learned for .claude", []toolcall.Call{
+			approved("u1", web, edit(".claude/a.md")), approved("u2", web, edit(".claude/b.md")), approved("u3", web, edit(".claude/commands/c.md")),
+		}, nil},
+		{"near names of agent control dirs are learned", three(web, edit(".gitignore")), []string{web + " allow Edit(/.gitignore)"}},
+		{"reads under .claude stay learnable", three(web, toolcall.Call{ToolName: "Read", FilePath: "/x/web/.claude/commands/a.md", RepoPath: ".claude/commands/a.md"}),
+			[]string{web + " allow Read(/.claude/commands/a.md)"}},
 		{"path rules stay repo-scoped across repos", slices.Concat(three(web, edit("README.md")), three(api, edit("README.md"))), []string{api + " allow Edit(/README.md)", web + " allow Edit(/README.md)"}},
 	}
 	for _, tt := range tests {
@@ -314,6 +353,7 @@ func TestLearnExistingDenyConflict(t *testing.T) {
 		existing func(*testing.T) rules.Layers
 		calls    []toolcall.Call
 		want     func(*testing.T) []Conflict
+		suggests []string // "<repo|company> <behavior> <rule>"
 	}{
 		{
 			name: "existing repo deny",
@@ -340,8 +380,9 @@ func TestLearnExistingDenyConflict(t *testing.T) {
 			existing: func(t *testing.T) rules.Layers {
 				return rules.Layers{}.Add(repoRule(t, api, rules.Deny, "Bash(make deploy prod*)"))
 			},
-			calls: slices.Concat(three(web, sh("make deploy")), three(web, sh("make deploy prod"))),
-			want:  func(*testing.T) []Conflict { return nil },
+			calls:    slices.Concat(three(web, sh("make deploy")), three(web, sh("make deploy prod"))),
+			want:     func(*testing.T) []Conflict { return nil },
+			suggests: []string{web + " allow Bash(make deploy *)"},
 		},
 	}
 	for _, tt := range tests {
@@ -356,8 +397,12 @@ func TestLearnExistingDenyConflict(t *testing.T) {
 			if diff := cmp.Diff(want, set.Conflicts); diff != "" {
 				t.Errorf("conflicts mismatch (-want +got):\n%s", diff)
 			}
-			if len(want) > 0 && len(set.Suggestions) != 0 {
-				t.Errorf("conflicting candidates were suggested: %+v", set.Suggestions)
+			var got []rules.ScopedRule
+			for _, s := range set.Suggestions {
+				got = append(got, s.Rule)
+			}
+			if diff := cmp.Diff(tt.suggests, describe(got)); diff != "" {
+				t.Errorf("suggestions mismatch (-want +got):\n%s", diff)
 			}
 		})
 	}
@@ -407,7 +452,11 @@ func TestLearnEvidence(t *testing.T) {
 }
 
 func TestLearnEvidenceSamplesAreBounded(t *testing.T) {
-	long := "go test " + strings.Repeat("é", 2*maxSampleBytes)
+	// "go test xy " is 11 bytes, so the 2-byte runes after it put byte maxSampleBytes mid-rune.
+	long := "go test xy " + strings.Repeat("é", maxSampleBytes)
+	if utf8.RuneStart(long[maxSampleBytes]) {
+		t.Fatal("test input must put the cut mid-rune")
+	}
 	set, err := Learn(seq(three(web, sh(long))), params())
 	if err != nil {
 		t.Fatal(err)
@@ -418,6 +467,22 @@ func TestLearnEvidenceSamplesAreBounded(t *testing.T) {
 	for _, s := range set.Suggestions[0].Evidence.Samples {
 		if len(s) > maxSampleBytes || !utf8.ValidString(s) || !strings.HasPrefix(s, "go test ") {
 			t.Errorf("sample not bounded to %d valid bytes: len %d", maxSampleBytes, len(s))
+		}
+	}
+}
+
+func TestLearnWebFetchSamplesAreBounded(t *testing.T) {
+	host := strings.Repeat("a", 2*maxSampleBytes) + ".com"
+	set, err := Learn(seq(three(web, toolcall.Call{ToolName: "WebFetch", URLDomain: host})), params())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(set.Suggestions) != 1 {
+		t.Fatalf("got %d suggestions, want 1", len(set.Suggestions))
+	}
+	for _, s := range set.Suggestions[0].Evidence.Samples {
+		if len(s) > maxSampleBytes {
+			t.Errorf("sample not bounded to %d bytes: len %d", maxSampleBytes, len(s))
 		}
 	}
 }

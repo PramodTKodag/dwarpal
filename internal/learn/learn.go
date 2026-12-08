@@ -30,7 +30,7 @@ func (t *tally) add(callIndex int, o observation) {
 		t.calls = append(t.calls, callIndex)
 	}
 	t.units = append(t.units, o.unit)
-	t.samples[o.sample] = true
+	t.samples[boundSample(o.sample)] = true
 }
 
 // candidate is a scoped rule with its merged evidence, before the gates run.
@@ -100,9 +100,9 @@ func Learn(calls iter.Seq2[toolcall.Call, error], p Params) (SuggestionSet, erro
 
 // trustedCalls returns the indexes of the calls learning may use as evidence: human-approved,
 // with a repo and a developer, and only the first approval of each tool_use_id, so a
-// repeated row can't add calls.
+// repeated row can't add calls. A tool_use_id that also appears rejected is never evidence.
 func trustedCalls(all []toolcall.Call) []int {
-	seen := map[string]bool{}
+	seen := rejectedIDs(all)
 	var out []int
 	for i, c := range all {
 		if !c.HumanApproved() || c.Repo == "" || c.UserKey == "" {
@@ -117,6 +117,17 @@ func trustedCalls(all []toolcall.Call) []int {
 		out = append(out, i)
 	}
 	return out
+}
+
+// rejectedIDs returns the tool_use_ids of the human-rejected calls.
+func rejectedIDs(all []toolcall.Call) map[string]bool {
+	ids := map[string]bool{}
+	for _, c := range all {
+		if c.HumanRejected() && c.ToolUseID != "" {
+			ids[c.ToolUseID] = true
+		}
+	}
+	return ids
 }
 
 // rejectedUnits returns the units of every human-rejected call.
@@ -165,7 +176,9 @@ func candidates(all []toolcall.Call, p Params) []candidate {
 // scopeCandidates applies the company floor. A repo counts toward CompanyFloorMinRepos only
 // if its own tally has MinDevelopers distinct developers, so stray calls can't promote a rule
 // company-wide. With enough such repos, they merge into one company candidate; every other
-// repo keeps its own candidate. Path rules are always repo-scoped.
+// repo keeps its own candidate. Path rules are always repo-scoped. A rule a human removed from
+// any repo is never promoted, so the removal sticks; the removed repo's candidate is then
+// blocked by the human-removed gate.
 func scopeCandidates(all []toolcall.Call, rule rules.Rule, repos map[string]*tally, p Params) []candidate {
 	var floor []string
 	if !isPathRule(rule) {
@@ -175,7 +188,7 @@ func scopeCandidates(all []toolcall.Call, rule rules.Rule, repos map[string]*tal
 			}
 		}
 	}
-	company := len(floor) >= p.CompanyFloorMinRepos
+	company := len(floor) >= p.CompanyFloorMinRepos && !removedInAnyRepo(p.HumanRemoved, rule)
 	var out []candidate
 	if company {
 		merged := newCandidate(rules.Scope{Kind: rules.ScopeCompany}, rule)
@@ -230,6 +243,11 @@ func inExisting(l rules.Layers, sr rules.ScopedRule) bool {
 // humanRemoved is gate 4: a rule a human removed after export is never suggested again.
 func humanRemoved(removed []rules.ScopedRule, sr rules.ScopedRule) bool {
 	return slices.ContainsFunc(removed, func(r rules.ScopedRule) bool { return r.Scope == sr.Scope && r.Rule == sr.Rule })
+}
+
+// removedInAnyRepo reports whether a human removed rule from some repo file.
+func removedInAnyRepo(removed []rules.ScopedRule, rule rules.Rule) bool {
+	return slices.ContainsFunc(removed, func(r rules.ScopedRule) bool { return r.Scope.Kind == rules.ScopeRepo && r.Rule == rule })
 }
 
 // anyAllowed is gate 2: true if the candidate, as an allow rule, would allow any
