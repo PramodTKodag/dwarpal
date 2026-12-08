@@ -16,5 +16,4 @@ dwarpal-out
 **/*.crt
 **/*.p12
 **/*.pfx
-**/.env
-**/.env.*
+**/.env*
