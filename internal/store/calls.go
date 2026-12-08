@@ -71,8 +71,9 @@ FROM tool_calls
 WHERE occurred_at >= ?
 ORDER BY occurred_at, tool_use_id`
 
-// UpsertCalls merges calls in one BEGIN IMMEDIATE transaction. Halves of one call merge in
-// either order; see upsertCall for the first-write-wins and sticky-reject rules.
+// UpsertCalls merges calls in one BEGIN IMMEDIATE transaction. Halves of one call that fill
+// different fields merge to the same row in either order; where both set a field, the stored
+// value depends on arrival order. See upsertCall for the first-write-wins and sticky-reject rules.
 func (s *Store) UpsertCalls(ctx context.Context, calls []toolcall.Call) error {
 	if len(calls) == 0 {
 		return nil
