@@ -1,0 +1,189 @@
+{
+  "CreatedAt": "2026-12-08T00:00:00Z",
+  "Suggestions": [
+    {
+      "ID": "c1bb7b167f6e",
+      "Rule": {
+        "Scope": {
+          "Kind": "company",
+          "Repo": ""
+        },
+        "Behavior": "allow",
+        "Rule": {
+          "Tool": "Bash",
+          "Specifier": "npm run test *"
+        }
+      },
+      "Evidence": {
+        "Calls": 4,
+        "Developers": 3,
+        "Repos": 2,
+        "Samples": [
+          "npm run test",
+          "npm run test -- --watch",
+          "npm run test -- api"
+        ],
+        "PopupsRemoved": 4
+      }
+    },
+    {
+      "ID": "7162409974cc",
+      "Rule": {
+        "Scope": {
+          "Kind": "repo",
+          "Repo": "github.com/acme/api"
+        },
+        "Behavior": "allow",
+        "Rule": {
+          "Tool": "WebFetch",
+          "Specifier": "domain:docs.github.com"
+        }
+      },
+      "Evidence": {
+        "Calls": 3,
+        "Developers": 3,
+        "Repos": 1,
+        "Samples": [
+          "docs.github.com"
+        ],
+        "PopupsRemoved": 3
+      }
+    },
+    {
+      "ID": "0f3929ad5d93",
+      "Rule": {
+        "Scope": {
+          "Kind": "repo",
+          "Repo": "github.com/acme/api"
+        },
+        "Behavior": "ask",
+        "Rule": {
+          "Tool": "Bash",
+          "Specifier": "make deploy *"
+        }
+      },
+      "Evidence": {
+        "Calls": 3,
+        "Developers": 3,
+        "Repos": 1,
+        "Samples": [
+          "make deploy",
+          "make deploy staging"
+        ],
+        "PopupsRemoved": 0
+      }
+    },
+    {
+      "ID": "4ad6eaad6a00",
+      "Rule": {
+        "Scope": {
+          "Kind": "repo",
+          "Repo": "github.com/acme/web"
+        },
+        "Behavior": "allow",
+        "Rule": {
+          "Tool": "Bash",
+          "Specifier": "git status *"
+        }
+      },
+      "Evidence": {
+        "Calls": 3,
+        "Developers": 3,
+        "Repos": 1,
+        "Samples": [
+          "git status",
+          "git status --short"
+        ],
+        "PopupsRemoved": 3
+      }
+    }
+  ],
+  "Conflicts": [
+    {
+      "Candidate": {
+        "Scope": {
+          "Kind": "repo",
+          "Repo": "github.com/acme/api"
+        },
+        "Behavior": "allow",
+        "Rule": {
+          "Tool": "Read",
+          "Specifier": "/.env"
+        }
+      },
+      "DenyRule": {
+        "Tool": "Read",
+        "Specifier": ".env"
+      },
+      "Reason": "Environment files hold secrets."
+    },
+    {
+      "Candidate": {
+        "Scope": {
+          "Kind": "repo",
+          "Repo": "github.com/acme/web"
+        },
+        "Behavior": "allow",
+        "Rule": {
+          "Tool": "Edit",
+          "Specifier": "/src/**"
+        }
+      },
+      "DenyRule": {
+        "Tool": "Edit",
+        "Specifier": "src/lib/**"
+      },
+      "Reason": "Denied by the current company settings."
+    },
+    {
+      "Candidate": {
+        "Scope": {
+          "Kind": "repo",
+          "Repo": "github.com/acme/web"
+        },
+        "Behavior": "allow",
+        "Rule": {
+          "Tool": "Edit",
+          "Specifier": "/src/**"
+        }
+      },
+      "DenyRule": {
+        "Tool": "Edit",
+        "Specifier": "src/views/**"
+      },
+      "Reason": "Denied by the current repo settings."
+    }
+  ],
+  "Drift": {
+    "NewTools": [
+      "Bash",
+      "Edit",
+      "Read",
+      "WebFetch",
+      "Write",
+      "mcp__github__create_pr"
+    ],
+    "PromptsByTool": {
+      "Bash": 14,
+      "Edit": 3,
+      "Read": 4,
+      "WebFetch": 3,
+      "Write": 1,
+      "mcp__github__create_pr": 3
+    },
+    "StaleRules": [
+      {
+        "Scope": {
+          "Kind": "company",
+          "Repo": ""
+        },
+        "Behavior": "allow",
+        "Rule": {
+          "Tool": "Bash",
+          "Specifier": "docker ps *"
+        }
+      }
+    ],
+    "UnresolvedCalls": 1
+  }
+}
