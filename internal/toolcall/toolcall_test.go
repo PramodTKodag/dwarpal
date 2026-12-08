@@ -2,6 +2,7 @@ package toolcall
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -19,6 +20,7 @@ func TestNormalizeRepoURL(t *testing.T) {
 		{"scp style", "git@github.com:acme/frontend.git", "github.com/acme/frontend"},
 		{"gitlab subgroup", "https://gitlab.com/acme/platform/frontend", "gitlab.com/acme/platform/frontend"},
 		{"trailing slash", "https://github.com/acme/frontend/", "github.com/acme/frontend"},
+		{"uppercase .git suffix", "https://github.com/Acme/Frontend.GIT", "github.com/acme/frontend"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -34,9 +36,26 @@ func TestNormalizeRepoURL(t *testing.T) {
 }
 
 func TestNormalizeRepoURLRejects(t *testing.T) {
-	for _, in := range []string{"", "   ", "https://", "https://github.com/", "noscheme", ":acme/x", "https://github.com/acme/../x", "git@github.com:"} {
+	for _, in := range []string{"", "   ", "https://", "https://github.com/", "noscheme", ":acme/x", "https://github.com/acme/../x", "git@github.com:",
+		"user:token@github.com/acme/x", "git@github.com:acme/x@y", "git@[::1]:acme/x", "https://github.com/acme", "git@github.com:acme", "https://github.com/acme/a b", "https://github.com/acme/a\\b", "git@github.com:acme/x\x00y"} {
 		if _, err := NormalizeRepoURL(in); !errors.Is(err, ErrInvalidRepoURL) {
 			t.Errorf("NormalizeRepoURL(%q) err = %v, want ErrInvalidRepoURL", in, err)
+		}
+	}
+}
+
+func TestNormalizeRepoURLNeverKeepsCredentials(t *testing.T) {
+	for _, in := range []string{
+		"https://user:pa55@git.example.com:8443/acme/frontend.git",
+		"ssh://git@github.com/acme/frontend.git",
+		"git@github.com:acme/frontend.git",
+	} {
+		got, err := NormalizeRepoURL(in)
+		if err != nil {
+			t.Fatalf("NormalizeRepoURL(%q) error: %v", in, err)
+		}
+		if strings.Contains(got, "@") {
+			t.Errorf("NormalizeRepoURL(%q) = %q, must not contain '@'", in, got)
 		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Decision is the permission decision Claude Code reported for a call.
@@ -88,38 +89,63 @@ var ErrInvalidRepoURL = errors.New("invalid repository url")
 // NormalizeRepoURL maps https, ssh and scp-style remotes to "host/owner/name", lowercased,
 // without ".git", credentials, port, query or fragment.
 func NormalizeRepoURL(raw string) (string, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "", ErrInvalidRepoURL
+	host, path, err := splitRemote(strings.TrimSpace(raw))
+	if err != nil {
+		return "", err
 	}
-	var host, path string
-	if strings.Contains(s, "://") {
-		u, err := url.Parse(s)
-		if err != nil || u.Hostname() == "" {
-			return "", ErrInvalidRepoURL
-		}
-		host, path = u.Hostname(), u.Path
-	} else {
-		hostPart, rest, ok := strings.Cut(s, ":")
-		if !ok || hostPart == "" {
-			return "", ErrInvalidRepoURL
-		}
-		if i := strings.LastIndex(hostPart, "@"); i >= 0 {
-			hostPart = hostPart[i+1:]
-		}
-		host, path = hostPart, rest
-	}
-	path = strings.TrimSuffix(strings.Trim(path, "/"), ".git")
+	path = strings.TrimSuffix(strings.ToLower(strings.Trim(path, "/")), ".git")
 	segments := strings.Split(strings.Trim(path, "/"), "/")
+	if len(segments) < minRepoSegments {
+		return "", ErrInvalidRepoURL
+	}
 	for _, seg := range segments {
-		if seg == "" || seg == "." || seg == ".." {
+		if seg == "." || seg == ".." || !isCleanComponent(seg) {
 			return "", ErrInvalidRepoURL
 		}
 	}
-	if host == "" || strings.ContainsAny(host, "/@ ") {
-		return "", ErrInvalidRepoURL
+	return strings.ToLower(host) + "/" + strings.Join(segments, "/"), nil
+}
+
+// splitRemote separates a remote into host and path, dropping credentials and port.
+func splitRemote(s string) (host, path string, err error) {
+	if s == "" {
+		return "", "", ErrInvalidRepoURL
 	}
-	return strings.ToLower(host + "/" + strings.Join(segments, "/")), nil
+	if strings.Contains(s, "://") {
+		u, parseErr := url.Parse(s)
+		if parseErr != nil || u.Hostname() == "" || strings.ContainsAny(u.Hostname(), "/@ ") {
+			return "", "", ErrInvalidRepoURL
+		}
+		return u.Hostname(), u.Path, nil
+	}
+	hostPart, rest, ok := strings.Cut(s, ":")
+	if !ok {
+		return "", "", ErrInvalidRepoURL
+	}
+	if i := strings.LastIndex(hostPart, "@"); i >= 0 {
+		hostPart = hostPart[i+1:]
+	}
+	if !isCleanComponent(hostPart) {
+		return "", "", ErrInvalidRepoURL
+	}
+	return hostPart, rest, nil
+}
+
+// minRepoSegments is the owner and name segments every repo path must have.
+const minRepoSegments = 2
+
+// isCleanComponent reports whether s is non-empty and free of credential separators,
+// backslashes, whitespace and control characters, so a repo key can never carry a secret.
+func isCleanComponent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r == '@' || r == ':' || r == '\\' || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // RepoName returns the last path segment of a normalized repo ("frontend").
