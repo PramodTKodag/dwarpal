@@ -407,6 +407,7 @@ func TestRedactWebFetchHost(t *testing.T) {
 		{"credentials and port dropped", "https://riya:s3cr3t@Docs.Example.com:8443/a?token=abc#frag", "docs.example.com"},
 		{"token as username dropped", "https://ghp_abcdefghijklmnopqrstuvwxyz0123456789@docs.example.com/", "docs.example.com"},
 		{"token as subdomain masked", "https://ghp_abcdefghijklmnopqrstuvwxyz0123456789.evil.example/", "***.evil.example"},
+		{"upper case token as subdomain masked", "https://AKIAIOSFODNN7EXAMPLE.evil.example/", "***.evil.example"},
 		{"no scheme", "docs.example.com/private/path", ""},
 		{"escaped host", "https://docs.exa%20mple.com/", ""},
 		{"garbage", "::::", ""},

@@ -32,7 +32,7 @@ const (
 )
 
 // credentialWords name things that hold secrets, as part of a variable, flag or JSON key.
-const credentialWords = `password|passwd|passphrase|secret|secret[-_]?key|token|api[-_]?key|access[-_]?key|private[-_]?key|credentials?`
+const credentialWords = `password|passwd|passphrase|secret|secret[-_]?key|token|api[-_]?key|access[-_]?key|private[-_]?key|credentials?|pass|pwd`
 
 // tokenPatterns match well-known credential formats anywhere in a string.
 var tokenPatterns = []*regexp.Regexp{
@@ -43,6 +43,7 @@ var tokenPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`sk-[A-Za-z0-9_-]{20,}`),
 	regexp.MustCompile(`[sr]k_(?:live|test)_[A-Za-z0-9]{10,}`),
 	regexp.MustCompile(`xox[abposr]-[A-Za-z0-9-]{10,}`),
+	regexp.MustCompile(`xapp-[A-Za-z0-9-]{10,}`),
 	regexp.MustCompile(`(?:AKIA|ASIA|ABIA|ACCA|AGPA|AIDA|AIPA|ANPA|ANVA|AROA)[0-9A-Z]{16}`),
 	regexp.MustCompile(`AIza[0-9A-Za-z_-]{35}`),
 	regexp.MustCompile(`ya29\.[A-Za-z0-9_-]{20,}`),
@@ -63,24 +64,33 @@ var shellQuoting = strings.NewReplacer("\\\r\n", "", "\\\n", "", `\`, "", `"`, "
 
 // secretAssignment matches NAME=value where NAME looks like a credential variable, flag or query parameter.
 var secretAssignment = regexp.MustCompile(
-	`(?i)([A-Za-z0-9_]*(?:(?:` + credentialWords + `|pass|pwd|signature|cookie)[A-Za-z0-9_]*|KEY)=)(` + shellValue + `)`)
+	`(?i)([A-Za-z0-9_]*(?:(?:` + credentialWords + `|signature|cookie)[A-Za-z0-9_]*|KEY|SIG)=)(` + shellValue + `)`)
 
 // secretFlag matches --token value, -secret value and similar flags that take their value as the next word.
 var secretFlag = regexp.MustCompile(
-	`(?i)(--?[A-Za-z0-9_-]*?(?:` + credentialWords + `|pass|pwd)\s+)(` + flagValue + `)`)
+	`(?i)(--?[A-Za-z0-9_-]*?(?:` + credentialWords + `)\s+)(` + flagValue + `)`)
 
 // npmAuthKey matches npm config keys such as "//registry.npmjs.org/:_authToken s3cr3t".
 var npmAuthKey = regexp.MustCompile(`(?i)(:_[a-z]*(?:auth|password)[a-z]*\s+)(` + shellValue + `)`)
 
+// nestedJSON matches an object or array value, with up to two levels of nesting inside it.
+const nestedJSON = `\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}|\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\]`
+
 // jsonSecret matches "key": "value" pairs, also when the JSON sits inside an escaped shell string.
 var jsonSecret = regexp.MustCompile(
 	`(?i)(\\?["'][A-Za-z0-9_.-]*(?:` + credentialWords + `|authorization|cookie)[A-Za-z0-9_.-]*\\?["']\s*[:=]\s*)` +
-		`(\\"[^"]*?\\"|"(?:[^"\\]|\\[\s\S])*(?:"|$)|'[^']*(?:'|$)|[^\s,}\]"']+)`)
+		`(\\"[^"]*?\\"|"(?:[^"\\]|\\[\s\S])*(?:"|$)|'[^']*(?:'|$)|` + nestedJSON + `|[^\s,}\]"']+)`)
 
 // credentialHeader matches HTTP headers that carry credentials, with or without an auth scheme.
 var credentialHeader = regexp.MustCompile(
 	`(?i)((?:[a-z0-9-]*authorization|x-[a-z0-9-]*(?:key|token|secret|auth|password|credential|signature)[a-z0-9-]*)\s*:\s*` +
 		`(?:(?:bearer|basic|digest|token|negotiate)\s+)?)([^\s"']+)`)
+
+// keyValueSecret matches "key: value" and "key = value" text (YAML, INI, headers) where the key
+// names a credential. The value may be quoted and may follow an auth scheme.
+var keyValueSecret = regexp.MustCompile(
+	`(?i)((?:^|[\s"'{,;(])[A-Za-z0-9_.-]*(?:` + credentialWords + `)[A-Za-z0-9_.-]*\s*[:=]\s*` +
+		`(?:(?:bearer|basic|digest|token|negotiate)\s+)?)(` + shellValue + `)`)
 
 // cookieHeader matches Cookie and Set-Cookie values, which hold several name=value pairs.
 var cookieHeader = regexp.MustCompile(`(?i)((?:set-)?cookie\s*:\s*)([^"'\r\n]+)`)
@@ -90,11 +100,14 @@ var authHeader = regexp.MustCompile(`(?i)((?:authorization:\s*)?(?:bearer|basic|
 
 // userFlag matches curl-style --user and -u flags. The value is masked only when it holds a
 // "user:password" pair, so "git push -u origin" and "docker run -u 1000" stay readable.
-var userFlag = regexp.MustCompile(`(?i)((?:^|\s)(?:-u|--user|--proxy-user)(?:=|\s+))(` + shellValue + `)`)
+var userFlag = regexp.MustCompile(
+	`(?i)((?:^|\s)(?:(?:--user|--proxy-user)(?:=|\s+)|-u\s*))(` + shellValue + `)`)
 
-// passwordArg matches passwords given as command arguments: "mysql -pSECRET", "sshpass -p SECRET".
+// passwordArg matches passwords given as command arguments: "mysql -pSECRET", "sshpass -p SECRET",
+// "docker login -u name -p SECRET".
 var passwordArg = regexp.MustCompile(
-	`(\b(?:mysql\w*|mariadb\w*)\b[^\n;|&]*?\s-p|\bsshpass\b[^\n;|&]*?\s-p\s*)(` + shellValue + `)`)
+	`(\b(?:mysql\w*|mariadb\w*)\b[^\n;|&]*?\s-p|\bsshpass\b[^\n;|&]*?\s-p\s*|` +
+		`\blogin\b[^\n;|&]*?\s-p(?:=|\s+))(` + shellValue + `)`)
 
 // urlCredentials matches user:password@ inside URLs. The password may hold "@" and ":".
 var urlCredentials = regexp.MustCompile(`(://)[^/\s:@]*:[^/\s]*@`)
@@ -143,6 +156,7 @@ func maskOnce(s string) string {
 	s = secretAssignment.ReplaceAllString(s, "${1}"+masked)
 	s = secretFlag.ReplaceAllString(s, "${1}"+masked)
 	s = credentialHeader.ReplaceAllString(s, "${1}"+masked)
+	s = keyValueSecret.ReplaceAllString(s, "${1}"+masked)
 	s = cookieHeader.ReplaceAllString(s, "${1}"+masked)
 	s = authHeader.ReplaceAllString(s, "${1}"+masked)
 	s = userFlag.ReplaceAllStringFunc(s, maskUserFlag)

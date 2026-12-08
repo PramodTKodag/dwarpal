@@ -207,3 +207,61 @@ func TestMaskSecretsIsStable(t *testing.T) {
 		}
 	}
 }
+
+// TestMaskSecretsKeyValueForms covers "key: value" and "key = value" text, login passwords and
+// attached flag values. Every fixture is fake and failures never print the masked output.
+func TestMaskSecretsKeyValueForms(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+	}{
+		{"private token header", `curl -H "PRIVATE-TOKEN: s3cr3tPW" https://gitlab.acme.io/api`},
+		{"api key header", `curl -H "api-key: s3cr3tPW" https://api.acme.io`},
+		{"quoted header value no space", `http GET api.acme.io X-API-Key:"s3cr3tPW"`},
+		{"quoted header value", `curl -H 'X-Api-Key: "s3cr3tPW"' https://api.acme.io`},
+		{"yaml password", "printf 'db:\n  password: s3cr3tPW\n' > cfg.yml"},
+		{"capitalised password", "echo 'Password: s3cr3tPW'"},
+		{"heredoc password", "cat <<EOF > cfg.yml\nDB_PASSWORD: s3cr3tPW\nEOF"},
+		{"spaced equals", "echo 'PASSWORD = s3cr3tPW' >> cfg.ini"},
+		{"scheme after key", `echo "auth_token: Bearer s3cr3tPW"`},
+		{"docker login", "docker login -u riya -p s3cr3tPW registry.acme.io"},
+		{"podman login", "podman login -u riya -p s3cr3tPW registry.acme.io"},
+		{"helm registry login", "helm registry login registry.acme.io -u riya -p s3cr3tPW"},
+		{"oc login", "oc login https://cluster.acme.io:6443 -u riya -p s3cr3tPW"},
+		{"attached curl user", "curl -uriya:s3cr3tPW https://api.acme.io"},
+		{"json pass key", `curl -d '{"pass":"s3cr3tPW"}' https://api.acme.io`},
+		{"json pwd key", `curl -d '{"pwd":"s3cr3tPW"}' https://api.acme.io`},
+		{"json nested credentials", `curl -d '{"credentials":{"aws":"s3cr3tPW"}}' https://api.acme.io`},
+		{"json nested credentials then sibling", `curl -d '{"credentials":{"aws":{"id":"s3cr3tPW"}},"x":1}' https://api.acme.io`},
+		{"json credentials array", `curl -d '{"credentials":["s3cr3tPW","other"]}' https://api.acme.io`},
+		{"slack app token", "export X=xapp-1-A0123456789-1234567890123-s3cr3tPWabcdef"},
+		{"azure sas signature", "azcopy copy 'https://acme.blob.core.windows.net/c?sv=2021&sig=s3cr3tPW&se=2027' ."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out := MaskSecrets(tt.in)
+			if strings.Contains(out, "s3cr3tPW") {
+				t.Fatal("secret survived masking")
+			}
+			if again := MaskSecrets(out); again != out {
+				t.Fatal("masking is not idempotent")
+			}
+		})
+	}
+}
+
+func TestMaskSecretsKeyValueFormsStayReadable(t *testing.T) {
+	for _, in := range []string{
+		"docker run acme/token:latest",
+		"curl -u riya https://api.acme.io",
+		"echo done: ok",
+		"make design=dark",
+		"git log --format=%an:%s",
+		"helm registry login registry.acme.io --password-stdin",
+		"ssh -o StrictHostKeyChecking=no devbox",
+	} {
+		if got := MaskSecrets(in); got != in {
+			t.Errorf("MaskSecrets changed an ordinary command\n in  %q\n got %q", in, got)
+		}
+	}
+}

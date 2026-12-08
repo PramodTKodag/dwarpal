@@ -171,5 +171,5 @@ func urlDomain(raw string) string {
 	if err != nil {
 		return ""
 	}
-	return MaskSecrets(strings.ToLower(u.Hostname()))
+	return strings.ToLower(MaskSecrets(u.Hostname()))
 }
