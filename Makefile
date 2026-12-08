@@ -22,6 +22,14 @@ FUZZTIME      ?= 30s
 PKG           ?= ./...
 PKG_ARGS       = $(foreach p,$(PKG),'$(subst ','\'',$(p))')
 PKG_FORWARD    = '$(subst ','\'',$(PKG))'
+# MOD is operator input for deps: space-separated module@version words, quoted like PKG. The
+# deps recipe accepts only pinned versions (vX.Y.Z or a pseudo-version).
+MOD           ?=
+MOD_ARGS       = $(foreach m,$(MOD),'$(subst ','\'',$(m))')
+MOD_FORWARD    = '$(subst ','\'',$(MOD))'
+# In the dev container GOPATH is the image's read-only /go, but go get and go mod tidy write the
+# checksum-database cache under GOPATH/pkg/sumdb. Point GOPATH into the cache volume for deps.
+DEPS_GOPATH    = $(if $(IN_DEV_CONTAINER),GOPATH=/cache/go)
 AIR_TIMEOUT   ?= 60
 DOCKER        ?= docker
 IMAGE         ?= ghcr.io/pramodtkodag/dwarpal:dev
@@ -46,7 +54,7 @@ WRAP            := $(if $(or $(IN_DEV_CONTAINER),$(CI),$(filter off,$(DEV_CONTAI
 DOCKER_RUN      := $(DOCKER) run --rm --init $(DEV_TTY) --user $(DEV_UID):$(DEV_GID) \
 	--mount "type=bind,src=$(CURDIR),dst=/work" --mount type=volume,src=$(DEV_CACHE),dst=/cache \
 	-w /work $(DOCKER_RUN_OPTS)
-CONTAINER_TARGETS := check fmt-check lint test race build vuln fuzz hooks dev-build
+CONTAINER_TARGETS := check fmt-check lint test race build vuln fuzz hooks dev-build deps
 
 .PHONY: help $(CONTAINER_TARGETS) docker-build docker-e2e dev-image dev-shell dev-image-clean dev-cache-clean
 
@@ -58,7 +66,7 @@ help:
 ifeq ($(WRAP),yes)
 
 $(CONTAINER_TARGETS): $(DEV_STAMP)
-	$(DOCKER_RUN) $(DEV_IMAGE) make $@ FUZZTIME=$(FUZZTIME) AIR_TIMEOUT=$(AIR_TIMEOUT) PKG=$(PKG_FORWARD)
+	$(DOCKER_RUN) $(DEV_IMAGE) make $@ FUZZTIME=$(FUZZTIME) AIR_TIMEOUT=$(AIR_TIMEOUT) PKG=$(PKG_FORWARD) MOD=$(MOD_FORWARD)
 
 else
 
@@ -110,6 +118,16 @@ dev-build:
 	cat "$$log"; \
 	grep -q 'building\.\.\.' "$$log" || { echo "dev-build: air did not report a build"; exit 1; }; \
 	grep -q '^dwarpal ' "$$log" || { echo "dev-build: air did not print the dwarpal version line"; exit 1; }
+
+## deps: (container) go get MOD=<module@version ...> then go mod tidy; pinned versions only
+deps:
+	@for m in $(MOD_ARGS); do \
+		[[ "$$m" =~ ^[^-@][^@]*@v[0-9][^@]*$$ ]] || { printf 'deps: %s is not module@version with a pinned version (vX.Y.Z); @latest, branches and bare modules are rejected\n' "$$m" >&2; exit 1; }; \
+	done
+	@for m in $(MOD_ARGS); do \
+		echo "go get $$m"; $(DEPS_GOPATH) CGO_ENABLED=0 $(GO) get "$$m" || exit 1; \
+	done
+	$(DEPS_GOPATH) CGO_ENABLED=0 $(GO) mod tidy
 
 endif
 
