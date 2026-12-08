@@ -230,7 +230,8 @@ func readChecked(path string, before fs.FileInfo) ([]byte, error) {
 	if err != nil {
 		return nil, readError(name, err)
 	}
-	if !os.SameFile(before, after) {
+	// SameFile alone is not enough: a FIFO swapped in can reuse the checked file's inode.
+	if !after.Mode().IsRegular() || !os.SameFile(before, after) {
 		return nil, readError(name, errFileChanged)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxReadBytes+1))
