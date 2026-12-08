@@ -22,6 +22,7 @@ import (
 var (
 	ErrBusy                = errors.New("store busy")
 	ErrNotFound            = errors.New("not found")
+	ErrExists              = errors.New("already exists")
 	ErrInsecurePermissions = errors.New("insecure file permissions")
 )
 

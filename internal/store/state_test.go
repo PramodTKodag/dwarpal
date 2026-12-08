@@ -260,3 +260,88 @@ func TestStateReadsHonourCancelledContext(t *testing.T) {
 		t.Fatalf("%d secrets stored by cancelled calls, want 0", rows)
 	}
 }
+
+func TestCreateIngestTokenHashRefusesToOverwrite(t *testing.T) {
+	st, _ := openTestStore(t)
+	ctx := context.Background()
+	first := sha256.Sum256([]byte("dwp_first"))
+	second := sha256.Sum256([]byte("dwp_second"))
+	if err := st.CreateIngestTokenHash(ctx, first); err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+	if err := st.CreateIngestTokenHash(ctx, second); !errors.Is(err, ErrExists) {
+		t.Fatalf("second create err = %v, want ErrExists", err)
+	}
+	got, err := st.IngestTokenHash(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != first {
+		t.Fatalf("stored hash = %x, want the first %x", got, first)
+	}
+	// SetIngestTokenHash keeps replace semantics for rotation.
+	if err := st.SetIngestTokenHash(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.IngestTokenHash(ctx); got != second {
+		t.Fatalf("after Set stored hash = %x, want %x", got, second)
+	}
+	if err := st.CreateIngestTokenHash(ctx, first); !errors.Is(err, ErrExists) {
+		t.Fatalf("create after Set err = %v, want ErrExists", err)
+	}
+}
+
+func TestCreateIngestTokenHashConcurrentExactlyOneWins(t *testing.T) {
+	ctx := context.Background()
+	st, dir := openTestStore(t)
+	// A second Store on the same files stands for a second process running `token create`.
+	other, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+
+	const callers = 16
+	hashes := make([][32]byte, callers)
+	errs := make([]error, callers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range callers {
+		hashes[i] = sha256.Sum256(fmt.Appendf(nil, "dwp_candidate_%d", i))
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			s := st
+			if i%2 == 1 {
+				s = other
+			}
+			errs[i] = s.CreateIngestTokenHash(ctx, hashes[i])
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	winner := -1
+	for i, err := range errs {
+		switch {
+		case err == nil:
+			if winner != -1 {
+				t.Fatalf("callers %d and %d both succeeded", winner, i)
+			}
+			winner = i
+		case !errors.Is(err, ErrExists):
+			t.Fatalf("caller %d err = %v, want nil or ErrExists", i, err)
+		}
+	}
+	if winner == -1 {
+		t.Fatal("no caller succeeded")
+	}
+	got, err := st.IngestTokenHash(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != hashes[winner] {
+		t.Fatalf("stored hash is not the winner's (caller %d)", winner)
+	}
+}

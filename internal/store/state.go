@@ -45,6 +45,26 @@ func (s *Store) SetIngestTokenHash(ctx context.Context, hash [32]byte) error {
 	return nil
 }
 
+// CreateIngestTokenHash stores the SHA-256 of the ingest token only if none is stored yet.
+// It is a single atomic statement, so of any number of concurrent callers exactly one succeeds;
+// the others get ErrExists and leave the stored hash untouched.
+func (s *Store) CreateIngestTokenHash(ctx context.Context, hash [32]byte) error {
+	res, err := s.state.ExecContext(ctx,
+		`INSERT INTO secrets (name, value) VALUES (?, ?) ON CONFLICT (name) DO NOTHING`,
+		secretIngestTokenHash, hash[:])
+	if err != nil {
+		return fmt.Errorf("create ingest token hash: %w", mapErr(err))
+	}
+	inserted, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("create ingest token hash: %w", err)
+	}
+	if inserted == 0 {
+		return fmt.Errorf("create ingest token hash: %w", ErrExists)
+	}
+	return nil
+}
+
 // IngestTokenHash returns the stored token hash, or ErrNotFound if no token was created.
 func (s *Store) IngestTokenHash(ctx context.Context) ([32]byte, error) {
 	var hash [32]byte
