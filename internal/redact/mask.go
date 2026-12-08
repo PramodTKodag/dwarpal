@@ -81,16 +81,26 @@ var jsonSecret = regexp.MustCompile(
 	`(?i)(\\?["'][A-Za-z0-9_.-]*(?:` + credentialWords + `|authorization|cookie)[A-Za-z0-9_.-]*\\?["']\s*[:=]\s*)` +
 		`(\\"[^"]*?\\"|"(?:[^"\\]|\\[\s\S])*(?:"|$)|'[^']*(?:'|$)|` + nestedJSON + `|[^\s,}\]"']+)`)
 
-// credentialHeader matches HTTP headers that carry credentials, with or without an auth scheme.
+// authSchemes are the authorization schemes kept readable in front of a masked value.
+const authSchemes = `(?:bearer|basic|digest|token|negotiate)`
+
+// authorizationHeader matches "Authorization: <credentials>" and "Proxy-Authorization: ..." headers.
+// The scheme is open ended (ApiKey, SSWS, ghs, ...), so the whole value up to the end of the quoted
+// header or the line is masked; only a known scheme word is kept.
+var authorizationHeader = regexp.MustCompile(
+	`(?i)([a-z0-9-]*authorization\s*:\s+(?:` + authSchemes + `\s+)?)([^"'\r\n]+)`)
+
+// credentialHeader matches other HTTP headers that carry credentials ("X-Api-Key: value"), and
+// authorization headers written without a space after the colon, with or without an auth scheme.
 var credentialHeader = regexp.MustCompile(
 	`(?i)((?:[a-z0-9-]*authorization|x-[a-z0-9-]*(?:key|token|secret|auth|password|credential|signature)[a-z0-9-]*)\s*:\s*` +
-		`(?:(?:bearer|basic|digest|token|negotiate)\s+)?)([^\s"']+)`)
+		`(?:` + authSchemes + `\s+)?)([^\s"']+)`)
 
 // keyValueSecret matches "key: value" and "key = value" text (YAML, INI, headers) where the key
 // names a credential. The value may be quoted and may follow an auth scheme.
 var keyValueSecret = regexp.MustCompile(
 	`(?i)((?:^|[\s"'{,;(])[A-Za-z0-9_.-]*(?:` + credentialWords + `)[A-Za-z0-9_.-]*\s*[:=]\s*` +
-		`(?:(?:bearer|basic|digest|token|negotiate)\s+)?)(` + shellValue + `)`)
+		`(?:` + authSchemes + `\s+)?)(` + shellValue + `)`)
 
 // cookieHeader matches Cookie and Set-Cookie values, which hold several name=value pairs.
 var cookieHeader = regexp.MustCompile(`(?i)((?:set-)?cookie\s*:\s*)([^"'\r\n]+)`)
@@ -99,15 +109,16 @@ var cookieHeader = regexp.MustCompile(`(?i)((?:set-)?cookie\s*:\s*)([^"'\r\n]+)`
 var authHeader = regexp.MustCompile(`(?i)((?:authorization:\s*)?(?:bearer|basic|token)\s+)([A-Za-z0-9._~+/=-]{8,})`)
 
 // userFlag matches curl-style --user and -u flags. The value is masked only when it holds a
-// "user:password" pair, so "git push -u origin" and "docker run -u 1000" stay readable.
+// "user:password" pair, so "git push -u origin" and "docker run -u 1000" stay readable. The short
+// flag may end a bundle ("curl -sSLu user:pw").
 var userFlag = regexp.MustCompile(
-	`(?i)((?:^|\s)(?:(?:--user|--proxy-user)(?:=|\s+)|-u\s*))(` + shellValue + `)`)
+	`(?i)((?:^|\s)(?:(?:--user|--proxy-user)(?:=|\s+)|-[A-Za-z]*u\s*))(` + shellValue + `)`)
 
 // passwordArg matches passwords given as command arguments: "mysql -pSECRET", "sshpass -p SECRET",
 // "docker login -u name -p SECRET".
 var passwordArg = regexp.MustCompile(
 	`(\b(?:mysql\w*|mariadb\w*)\b[^\n;|&]*?\s-p|\bsshpass\b[^\n;|&]*?\s-p\s*|` +
-		`\blogin\b[^\n;|&]*?\s-p(?:=|\s+))(` + shellValue + `)`)
+		`\blogin\b[^\n;|&]*?\s-p(?:=|\s*))(` + shellValue + `)`)
 
 // urlCredentials matches user:password@ inside URLs. The password may hold "@" and ":".
 var urlCredentials = regexp.MustCompile(`(://)[^/\s:@]*:[^/\s]*@`)
@@ -155,6 +166,7 @@ func maskOnce(s string) string {
 	s = jsonSecret.ReplaceAllString(s, "${1}"+masked)
 	s = secretAssignment.ReplaceAllString(s, "${1}"+masked)
 	s = secretFlag.ReplaceAllString(s, "${1}"+masked)
+	s = authorizationHeader.ReplaceAllString(s, "${1}"+masked)
 	s = credentialHeader.ReplaceAllString(s, "${1}"+masked)
 	s = keyValueSecret.ReplaceAllString(s, "${1}"+masked)
 	s = cookieHeader.ReplaceAllString(s, "${1}"+masked)
