@@ -10,9 +10,14 @@ import (
 
 // Result is the outcome of evaluating rules against one call.
 type Result struct {
-	Outcome      Outcome
-	Matched      []ScopedRule // rules that decided the outcome
-	Unverifiable []ScopedRule // relative/./-anchored path rules that could not be evaluated
+	Outcome Outcome
+	Matched []ScopedRule // rules that decided the outcome
+	// Unverifiable holds the path rules that could not be evaluated: "./p" and cwd-relative
+	// allow rules (bare names outside a resolved repo path, "src/**"), "/p" rules from the company
+	// file or on an unresolved repo path or one leaving the repo, and "//p" or "~/p" rules
+	// against a relative file path. They never match. An unverifiable deny or ask does not
+	// block an allow, so replay must surface them next to the outcome.
+	Unverifiable []ScopedRule
 }
 
 // Evaluate applies company + the call's repo layer to one call, with Claude Code semantics:
@@ -120,7 +125,7 @@ func matchOne(sr ScopedRule, c toolcall.Call) matchResult {
 	case r.Tool == "Read" || r.Tool == "Edit":
 		return matchPathRule(sr, c)
 	case r.Tool == "WebFetch":
-		return boolMatch(c.ToolName == "WebFetch" && matchWebFetch(r.Specifier, c.URLDomain))
+		return boolMatch(c.ToolName == "WebFetch" && matchWebFetch(r.Specifier, sr.Behavior, c.URLDomain))
 	case strings.HasPrefix(r.Tool, "mcp__"):
 		return boolMatch(r.Specifier == "" && matchMCP(r.Tool, c.ToolName))
 	default:
@@ -138,8 +143,9 @@ func boolMatch(ok bool) matchResult {
 
 // matchWebFetch applies domain: rules. Matching is case-insensitive; "*.x.com" covers
 // subdomains at any depth but not the apex. A trailing dot (a fully qualified name) names
-// the same host, so it is ignored on both sides.
-func matchWebFetch(spec, host string) bool {
+// the same host, so it is ignored on both sides. "domain:*" is not documented: deny and ask
+// take it to cover every host (the safe direction); allow takes it to cover none.
+func matchWebFetch(spec string, b Behavior, host string) bool {
 	if spec == "" {
 		return true
 	}
@@ -147,6 +153,9 @@ func matchWebFetch(spec, host string) bool {
 	domain, host = canonicalHost(domain), canonicalHost(host)
 	if !ok || domain == "" || host == "" {
 		return false
+	}
+	if domain == "*" {
+		return b != Allow
 	}
 	if suffix, wild := strings.CutPrefix(domain, "*"); wild {
 		return strings.HasPrefix(suffix, ".") && strings.HasSuffix(host, suffix) && len(host) > len(suffix)
@@ -158,13 +167,16 @@ func canonicalHost(h string) string {
 	return strings.TrimSuffix(strings.ToLower(h), ".")
 }
 
-// matchMCP accepts mcp__s, mcp__s__* and mcp__s__t.
+// matchMCP accepts mcp__s, mcp__s__* and mcp__s__t. A rule must name a server: "mcp__*"
+// and "mcp__" match nothing, so no rule covers every MCP tool.
 func matchMCP(ruleTool, callTool string) bool {
-	if server, ok := strings.CutSuffix(ruleTool, "__*"); ok {
-		return strings.HasPrefix(callTool, server+"__")
+	name, _ := strings.CutPrefix(ruleTool, "mcp__")
+	server, tool, hasTool := strings.Cut(name, "__")
+	if server == "" || strings.Contains(server, "*") {
+		return false
 	}
-	if strings.Count(ruleTool, "__") == 1 {
-		return strings.HasPrefix(callTool, ruleTool+"__")
+	if !hasTool || tool == "*" {
+		return strings.HasPrefix(callTool, "mcp__"+server+"__")
 	}
 	return ruleTool == callTool
 }

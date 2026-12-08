@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/PramodTKodag/dwarpal/internal/toolcall"
 )
 
@@ -124,6 +126,12 @@ func TestConformance(t *testing.T) {
 		{"tilde is home on Windows", []string{"company deny Read(~/.ssh/**)"}, file("Read", `C:\Users\a\.ssh\id_rsa`, ""), OutcomeDeny},
 		{"tilde slash alone is the whole home", []string{"company deny Read(~/)"}, file("Read", "/Users/a/.aws/credentials", ""), OutcomeDeny},
 		{"bare filename at any depth", []string{"company deny Read(.env)"}, file("Read", "/Users/a/web/config/.env", "config/.env"), OutcomeDeny},
+		// A bare name is relative to the cwd. Allow matches it only below the repo root (repo rules,
+		// path resolved); deny and ask match it anywhere in the absolute path.
+		{"bare name allow stays inside the repo", []string{"repo allow Edit(config)"}, file("Edit", "/Users/a/.ssh/config", "x"), OutcomeNoMatch},
+		{"bare name allow matches in the repo", []string{"repo allow Edit(config)"}, file("Edit", "/Users/a/web/config", "config"), OutcomeAllow},
+		{"bare glob allow matches at depth in the repo", []string{"repo allow Edit(*.json)"}, file("Edit", "/Users/a/web/app/p.json", "app/p.json"), OutcomeAllow},
+		{"bare name deny matches outside the repo", []string{"repo deny Edit(config)"}, file("Edit", "/Users/a/.ssh/config", "x"), OutcomeDeny},
 		{"bare glob at any depth", []string{"company deny Read(*.pem)"}, file("Read", "/Users/a/web/certs/site.pem", "certs/site.pem"), OutcomeDeny},
 		{"relative deny at any depth", []string{"company deny Edit(secrets/**)"}, file("Edit", "/Users/a/web/app/secrets/k.txt", "app/secrets/k.txt"), OutcomeDeny},
 		{"single star stays in one segment", []string{"repo allow Edit(/src/*)"}, file("Edit", "/Users/a/web/src/a/b.ts", "src/a/b.ts"), OutcomeNoMatch},
@@ -155,6 +163,11 @@ func TestConformance(t *testing.T) {
 		{"wildcard excludes apex", []string{"company allow WebFetch(domain:*.github.com)"}, webFetch("github.com"), OutcomeNoMatch},
 		// The docs are silent on a fully qualified host; "evil.com." is the same host as "evil.com".
 		{"trailing dot is the same host", []string{"company deny WebFetch(domain:evil.com)"}, webFetch("evil.com."), OutcomeDeny},
+		// The docs define only "*.x.com". A bare "*" denies or asks for every host (the safe
+		// direction) and allows nothing.
+		{"deny star domain covers every host", []string{"company deny WebFetch(domain:*)"}, webFetch("docs.github.com"), OutcomeDeny},
+		{"ask star domain covers every host", []string{"company ask WebFetch(domain:*)"}, webFetch("example.org"), OutcomeAsk},
+		{"allow star domain allows nothing", []string{"company allow WebFetch(domain:*)"}, webFetch("docs.github.com"), OutcomeNoMatch},
 
 		// MCP
 		{"mcp server rule", []string{"company allow mcp__github"}, toolcall.Call{ToolName: "mcp__github__create_pr"}, OutcomeAllow},
@@ -162,6 +175,8 @@ func TestConformance(t *testing.T) {
 		{"mcp exact tool", []string{"company allow mcp__github__create_pr"}, toolcall.Call{ToolName: "mcp__github__create_pr"}, OutcomeAllow},
 		{"mcp other tool", []string{"company allow mcp__github__create_pr"}, toolcall.Call{ToolName: "mcp__github__merge_pr"}, OutcomeNoMatch},
 		{"mcp server prefix needs separator", []string{"company allow mcp__git"}, toolcall.Call{ToolName: "mcp__github__create_pr"}, OutcomeNoMatch},
+		// The accepted forms name a server; "mcp__*" is not one of them (design: no wildcards).
+		{"mcp wildcard without server never allows", []string{"company allow mcp__*"}, toolcall.Call{ToolName: "mcp__github__create_pr"}, OutcomeNoMatch},
 	})
 }
 
@@ -183,8 +198,20 @@ func TestConformanceKnownLimits(t *testing.T) {
 		{"known limit: env is not stripped", []string{"company deny Bash(rm *)"}, bash("env A=b rm x"), OutcomeNoMatch},
 		// A wrapper whose argument is an expansion may hide the real command head, so it stays.
 		{"known limit: wrapper with non-literal argument", []string{"company deny Bash(rm -rf *)"}, bash("timeout $T rm -rf x"), OutcomeNoMatch},
-		// Unquoting needs every word to be literal.
+		// Unquoting needs every word to be literal; fixing this needs a bashcmd contract change
+		// (owner decision).
 		{"known limit: quoted head with non-literal word", []string{"company deny Bash(rm -rf *)"}, bash(`"rm" -rf $HOME`), OutcomeNoMatch},
+		{"known limit: escaped head with non-literal word", []string{"company deny Bash(rm -rf *)"}, bash(`\rm -rf $HOME`), OutcomeNoMatch},
+		// Windows spellings that name the same file are not normalized.
+		{"known limit: Windows long-path prefix", []string{"company deny Read(~/.ssh/**)"}, file("Read", `\\?\C:\Users\a\.ssh\id_rsa`, ""), OutcomeNoMatch},
+		{"known limit: Windows trailing dot", []string{"company deny Read(~/.ssh/**)"}, file("Read", `C:\Users\a\.ssh.\id_rsa`, ""), OutcomeNoMatch},
+		{"known limit: Windows trailing space", []string{"company deny Read(~/.ssh/**)"}, file("Read", `C:\Users\a\.ssh \id_rsa`, ""), OutcomeNoMatch},
+		{"known limit: Windows lowercase users folder", []string{"company deny Read(~/.ssh/**)"}, file("Read", `c:\users\a\.ssh\id_rsa`, ""), OutcomeNoMatch},
+		// "/p" rules use RepoPath, which repopath cuts at the LAST segment equal to the repo name,
+		// so /Users/a/web/src/web/x.ts resolves to "x.ts".
+		{"known limit: repo path cut at the last repo-name segment", []string{"repo deny Edit(/src/**)"}, file("Edit", "/Users/a/web/src/web/x.ts", "x.ts"), OutcomeNoMatch},
+		// "mcp__*" names no server, so it matches nothing for any behavior, including deny and ask.
+		{"known limit: mcp wildcard without server never denies", []string{"company deny mcp__*"}, toolcall.Call{ToolName: "mcp__github__create_pr"}, OutcomeNoMatch},
 		// A search of the denied directory itself: "**" needs at least one segment below it.
 		{"known limit: Grep of a denied directory", []string{"company deny Read(~/.ssh/**)"}, file("Grep", "/Users/a/.ssh", ""), OutcomeNoMatch},
 		// An unparseable command matches deny and ask only as one raw string.
@@ -198,25 +225,37 @@ func TestConformanceKnownLimits(t *testing.T) {
 
 func TestEvaluateUnverifiable(t *testing.T) {
 	tests := []struct {
-		name string
-		rule string
-		call toolcall.Call
+		name         string
+		rules        []string
+		call         toolcall.Call
+		want         Outcome
+		unverifiable []string // the subset of rules that must be reported
 	}{
-		{"dot slash is cwd", "company allow Edit(./src/**)", file("Edit", "/Users/a/web/src/x.ts", "src/x.ts")},
-		{"relative allow is cwd", "company allow Edit(src/**)", file("Edit", "/Users/a/web/src/x.ts", "src/x.ts")},
-		{"repo-root rule on unresolved path", "repo deny Edit(/src/**)", file("Edit", "/tmp/x.ts", "")},
+		{"dot slash is cwd", []string{"company allow Edit(./src/**)"}, file("Edit", "/Users/a/web/src/x.ts", "src/x.ts"), OutcomeNoMatch, []string{"company allow Edit(./src/**)"}},
+		{"relative allow is cwd", []string{"company allow Edit(src/**)"}, file("Edit", "/Users/a/web/src/x.ts", "src/x.ts"), OutcomeNoMatch, []string{"company allow Edit(src/**)"}},
+		{"repo-root rule on unresolved path", []string{"repo deny Edit(/src/**)"}, file("Edit", "/tmp/x.ts", ""), OutcomeNoMatch, []string{"repo deny Edit(/src/**)"}},
 		// The docs anchor "/p" to the settings source; for the managed file that is not a repo.
-		{"company slash rule is not repo root", "company allow Edit(/src/**)", file("Edit", "/Users/a/web/src/x.ts", "src/x.ts")},
-		{"company slash deny is not repo root", "company deny Read(/secrets/**)", file("Read", "/Users/a/web/secrets/k", "secrets/k")},
-		{"absolute rule on relative path", "company deny Read(//etc/**)", file("Read", "etc/passwd", "")},
-		{"home rule on relative path", "company allow Read(~/notes/**)", file("Read", "Users/a/notes/x", "")},
-		{"repo path outside the root", "repo allow Edit(/**)", file("Edit", "/Users/a/x", "../x")},
+		{"company slash rule is not repo root", []string{"company allow Edit(/src/**)"}, file("Edit", "/Users/a/web/src/x.ts", "src/x.ts"), OutcomeNoMatch, []string{"company allow Edit(/src/**)"}},
+		{"company slash deny is not repo root", []string{"company deny Read(/secrets/**)"}, file("Read", "/Users/a/web/secrets/k", "secrets/k"), OutcomeNoMatch, []string{"company deny Read(/secrets/**)"}},
+		{"absolute rule on relative path", []string{"company deny Read(//etc/**)"}, file("Read", "etc/passwd", ""), OutcomeNoMatch, []string{"company deny Read(//etc/**)"}},
+		{"home rule on relative path", []string{"company allow Read(~/notes/**)"}, file("Read", "Users/a/notes/x", ""), OutcomeNoMatch, []string{"company allow Read(~/notes/**)"}},
+		{"repo path outside the root", []string{"repo allow Edit(/**)"}, file("Edit", "/Users/a/x", "../x"), OutcomeNoMatch, []string{"repo allow Edit(/**)"}},
+		// A bare-name allow is cwd-anchored: verifiable only as a repo rule with a resolved path.
+		{"company bare name allow", []string{"company allow Edit(*.json)"}, file("Edit", "/Users/a/web/p.json", "p.json"), OutcomeNoMatch, []string{"company allow Edit(*.json)"}},
+		{"bare name allow on unresolved path", []string{"repo allow Edit(config)"}, file("Edit", "/tmp/config", ""), OutcomeNoMatch, []string{"repo allow Edit(config)"}},
+		{"only the unverifiable rule is reported", []string{"company allow Edit(src/**)", "repo allow Edit(/lib/**)"}, file("Edit", "/Users/a/web/src/x.ts", "src/x.ts"), OutcomeNoMatch, []string{"company allow Edit(src/**)"}},
+		// An unverifiable deny does not block an allow; replay must surface it.
+		{"unverifiable deny does not block allow", []string{"company deny Edit(/src/**)", "repo allow Edit(/src/**)"}, file("Edit", "/Users/a/web/src/x.ts", "src/x.ts"), OutcomeAllow, []string{"company deny Edit(/src/**)"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := Evaluate(layersOf(t, tt.rule), tt.call)
-			if got.Outcome != OutcomeNoMatch || len(got.Unverifiable) != 1 {
-				t.Errorf("Evaluate = %+v, want no_match with one unverifiable rule", got)
+			got := Evaluate(layersOf(t, tt.rules...), tt.call)
+			want := layersOf(t, tt.unverifiable...).Rules()
+			if got.Outcome != tt.want {
+				t.Errorf("Evaluate outcome = %q, want %q", got.Outcome, tt.want)
+			}
+			if diff := cmp.Diff(want, got.Unverifiable); diff != "" {
+				t.Errorf("Unverifiable mismatch (-want +got):\n%s", diff)
 			}
 		})
 	}

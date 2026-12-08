@@ -50,13 +50,26 @@ func matchPathSpec(sr ScopedRule, c toolcall.Call) matchResult {
 		return matchRepoRoot(sr, c.RepoPath)
 	case strings.HasPrefix(spec, "./"):
 		return matchUnknown // relative to the session cwd, which telemetry does not carry
+	case sr.Behavior != Allow:
+		// Deny and ask: a bare name or "src/**" matches at any depth of the absolute path.
+		return boolMatch(matchAnywhere(spec, splitPath(normalizeAbs(c.FilePath))))
 	case !strings.Contains(strings.TrimSuffix(spec, "/"), "/"):
-		return boolMatch(matchAnywhere(spec, splitPath(normalizeAbs(c.FilePath)))) // a bare name matches at any depth
-	case sr.Behavior == Allow:
-		return matchUnknown // allow "src/**" is anchored to the session cwd
+		return matchBareNameAllow(sr, c.RepoPath)
 	default:
-		return boolMatch(matchAnywhere(spec, splitPath(normalizeAbs(c.FilePath)))) // deny/ask "src/**" match at any depth
+		return matchUnknown // allow "src/**" is anchored to the session cwd
 	}
+}
+
+// matchBareNameAllow applies an allow rule with a bare name ("config", "*.json"). A bare name
+// is relative to the cwd and matches at any depth below it. A repo rule's file loads only when
+// the session starts at the repo root, so the cwd is the repo root and the name is matched
+// against the repo path. Elsewhere the cwd is unknown and the rule is unverifiable.
+func matchBareNameAllow(sr ScopedRule, repoPath string) matchResult {
+	segs, ok := repoSegments(sr, repoPath)
+	if !ok {
+		return matchUnknown
+	}
+	return boolMatch(matchAnywhere(sr.Rule.Specifier, segs))
 }
 
 // matchFromRoot applies a "//p" (absolute) or "~/p" (home) rule. The call path must be
@@ -79,14 +92,24 @@ func matchFromRoot(spec, filePath string) matchResult {
 // there). For the company file it is not a repo, so the rule is unverifiable, as it is when
 // the call's repo path is unknown or escapes the repo.
 func matchRepoRoot(sr ScopedRule, repoPath string) matchResult {
-	if sr.Scope.Kind != ScopeRepo || repoPath == "" {
+	segs, ok := repoSegments(sr, repoPath)
+	if !ok {
 		return matchUnknown
+	}
+	return boolMatch(matchAnchored(sr.Rule.Specifier[1:], segs))
+}
+
+// repoSegments returns the call's repo-relative path segments for a repo-scoped rule.
+// ok is false for a company rule, an unresolved repo path, or a path that leaves the repo.
+func repoSegments(sr ScopedRule, repoPath string) ([]string, bool) {
+	if sr.Scope.Kind != ScopeRepo || repoPath == "" {
+		return nil, false
 	}
 	rel := path.Clean(strings.ReplaceAll(repoPath, `\`, "/"))
 	if rel == ".." || strings.HasPrefix(rel, "../") {
-		return matchUnknown
+		return nil, false
 	}
-	return boolMatch(matchAnchored(sr.Rule.Specifier[1:], splitPath(rel)))
+	return splitPath(rel), true
 }
 
 // normalizeAbs turns "C:\Users\x\f" into "/c/Users/x/f", leaves POSIX paths alone, and
