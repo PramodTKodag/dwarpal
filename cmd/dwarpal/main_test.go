@@ -219,6 +219,21 @@ func TestTokenCreateAndRotate(t *testing.T) {
 	}
 }
 
+func TestTokenRotateAsFirstCommandCreatesTheToken(t *testing.T) {
+	cfgPath, dataDir := writeConfig(t)
+	r := runCLI(t, nil, "--config", cfgPath, "token", "rotate")
+	if r.err != nil {
+		t.Fatalf("token rotate with no token stored: %v (stderr %q)", r.err, r.stderr)
+	}
+	token := strings.TrimSpace(r.stdout)
+	if !tokenFormat.MatchString(token) {
+		t.Fatalf("token %q does not match %s", token, tokenFormat)
+	}
+	if storedTokenHash(t, dataDir) != ingest.HashToken(token) {
+		t.Fatal("stored hash does not match printed token")
+	}
+}
+
 func TestConfigFromEnvAndFlagPrecedence(t *testing.T) {
 	cfgPath, _ := writeConfig(t)
 	env := map[string]string{"DWARPAL_CONFIG": cfgPath}
@@ -290,7 +305,7 @@ func TestTokenIsNeverStoredInPlaintext(t *testing.T) {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		body, err := os.ReadFile(path) //nolint:gosec // G304: test walks its own temp dir
+		body, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
@@ -364,7 +379,7 @@ func TestTokenFailuresPrintNothingToStdout(t *testing.T) {
 			if err := os.Mkdir(dataDir, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Chmod(dataDir, 0o755); err != nil { //nolint:gosec // G302: the test needs an insecure dir
+			if err := os.Chmod(dataDir, 0o755); err != nil {
 				t.Fatal(err)
 			}
 		}},
