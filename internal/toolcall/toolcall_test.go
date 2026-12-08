@@ -37,7 +37,8 @@ func TestNormalizeRepoURL(t *testing.T) {
 
 func TestNormalizeRepoURLRejects(t *testing.T) {
 	for _, in := range []string{"", "   ", "https://", "https://github.com/", "noscheme", ":acme/x", "https://github.com/acme/../x", "git@github.com:",
-		"user:token@github.com/acme/x", "git@github.com:acme/x@y", "git@[::1]:acme/x", "https://github.com/acme", "git@github.com:acme", "https://github.com/acme/a b", "https://github.com/acme/a\\b", "git@github.com:acme/x\x00y"} {
+		"user:token@github.com/acme/x", "git@github.com:acme/x@y", "git@[::1]:acme/x", "https://github.com/acme", "git@github.com:acme", "https://github.com/acme/a b", "https://github.com/acme/a\\b", "git@github.com:acme/x\x00y",
+		"foo/bar:acme/x", "github.com/acme:x/y", "[:acme/x"} {
 		if _, err := NormalizeRepoURL(in); !errors.Is(err, ErrInvalidRepoURL) {
 			t.Errorf("NormalizeRepoURL(%q) err = %v, want ErrInvalidRepoURL", in, err)
 		}

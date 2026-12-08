@@ -125,7 +125,7 @@ func splitRemote(s string) (host, path string, err error) {
 	if i := strings.LastIndex(hostPart, "@"); i >= 0 {
 		hostPart = hostPart[i+1:]
 	}
-	if !isCleanComponent(hostPart) {
+	if !isCleanComponent(hostPart) || strings.ContainsAny(hostPart, "/[]") {
 		return "", "", ErrInvalidRepoURL
 	}
 	return hostPart, rest, nil
