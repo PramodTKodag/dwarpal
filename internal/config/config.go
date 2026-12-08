@@ -79,6 +79,10 @@ func Load(path string) (Config, error) {
 	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 		return Config{}, fmt.Errorf("load config %s: %w", path, err)
 	}
+	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		// Not wrapped: the decoder error could quote file content.
+		return Config{}, fmt.Errorf("load config %s: file must hold a single YAML document", path)
+	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, fmt.Errorf("load config %s: %w", path, err)
 	}
@@ -159,6 +163,8 @@ func validatePublicURL(raw string) []error {
 	switch {
 	case err != nil || u.Hostname() == "":
 		return []error{errors.New("public_url is not an absolute URL")}
+	case strings.ContainsAny(raw, "?#"):
+		return []error{errors.New("public_url must not contain a query or fragment")}
 	case u.User != nil:
 		return []error{errors.New("public_url must not contain credentials")}
 	case u.Scheme == "https", u.Scheme == "http" && IsLoopbackHost(u.Hostname()):

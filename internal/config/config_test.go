@@ -81,6 +81,45 @@ func TestLoadRejectsUnknownKeys(t *testing.T) {
 	}
 }
 
+func TestLoadRejectsInvalidConfig(t *testing.T) {
+	path := writeConfig(t, "listen: \":4318\"\ndata_dir: /d\n")
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "plain HTTP is allowed only on") {
+		t.Fatalf("Load err = %v, want validation error about plain HTTP", err)
+	}
+}
+
+func TestLoadDocuments(t *testing.T) {
+	const doc = "listen: 127.0.0.1:4318\ndata_dir: /d\n"
+	tests := []struct {
+		name    string
+		body    string
+		wantErr string // "" means valid
+	}{
+		{"single document", doc, ""},
+		{"leading document marker", "---\n" + doc, ""},
+		{"trailing marker with nothing after", doc + "---\n", "single YAML document"},
+		{"second document", doc + "---\nlisten: 0.0.0.0:4318\n", "single YAML document"},
+		{"second document with secret", doc + "---\npublic_url: https://svc:s3cret@h\n", "single YAML document"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Load(writeConfig(t, tt.body))
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Load: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("Load err = %v, want containing %q", err, tt.wantErr)
+			}
+			if strings.Contains(err.Error(), "s3cret") {
+				t.Fatalf("Load error leaks file content: %v", err)
+			}
+		})
+	}
+}
+
 func TestLoadMissingFile(t *testing.T) {
 	if _, err := Load(filepath.Join(t.TempDir(), "absent.yaml")); err == nil {
 		t.Fatal("Load of missing file: want error")
@@ -146,6 +185,12 @@ func TestValidate(t *testing.T) {
 		{"public url javascript scheme", func(c *Config) { c.PublicURL = "javascript://dwarpal.acme.internal" }, "must use https"},
 		{"public url scheme only", func(c *Config) { c.PublicURL = "https://" }, "not an absolute URL"},
 		{"public url unparsable", func(c *Config) { c.PublicURL = "https://[::1" }, "not an absolute URL"},
+		{"public url with query", func(c *Config) { c.PublicURL = "https://h.acme.internal/p?x=1" }, "query or fragment"},
+		{"public url with fragment", func(c *Config) { c.PublicURL = "https://h.acme.internal/p#f" }, "query or fragment"},
+		{"public url with empty query", func(c *Config) { c.PublicURL = "https://h.acme.internal/p?" }, "query or fragment"},
+		{"public url with empty fragment", func(c *Config) { c.PublicURL = "https://h.acme.internal/p#" }, "query or fragment"},
+		{"public url with path", func(c *Config) { c.PublicURL = "https://h.acme.internal:8443/otlp" }, ""},
+		{"public url with trailing slash", func(c *Config) { c.PublicURL = "https://h.acme.internal/" }, ""},
 		{"http public url ipv6 loopback", func(c *Config) { c.PublicURL = "http://[::1]:4318" }, ""},
 		{"http public url unspecified", func(c *Config) { c.PublicURL = "http://0.0.0.0:4318" }, "must use https"},
 	}
@@ -172,6 +217,8 @@ func TestValidateErrorsNeverEchoPublicURL(t *testing.T) {
 		"https://svc:s3cret@dwarpal.acme.internal",
 		"http://svc:s3cret@dwarpal.acme.internal",
 		"svc:s3cret@dwarpal.acme.internal",
+		"https://dwarpal.acme.internal/p?token=s3cret",
+		"https://dwarpal.acme.internal/p#s3cret",
 	} {
 		c := Defaults()
 		c.Listen = "127.0.0.1:4318"
