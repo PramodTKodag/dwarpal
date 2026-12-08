@@ -22,9 +22,13 @@ var (
 	maxStorable = time.Unix(0, math.MaxInt64)
 )
 
-// upsertCall merges a call into tool_calls. A non-empty value overwrites, an empty one keeps
-// the stored value. occurred_at keeps the earliest known time, so the decision half (sent
-// first) fixes when the call happened and a later result half cannot move it.
+// upsertCall merges a call into tool_calls. First write wins: a later half only fills fields
+// that are still empty and never overwrites a stored value, so one ingest token holder cannot
+// re-attribute or rewrite a call already recorded. occurred_at keeps the earliest known time.
+//
+// A reject is sticky (ADR 0008): once a call is rejected a later accept never clears it, and a
+// later reject replaces an earlier accept or unknown decision together with its own source.
+// SQLite evaluates every SET expression against the row as it was before the update.
 const upsertCall = `
 INSERT INTO tool_calls (tool_use_id, occurred_at, user_key, session_id, repo, tool_name, command,
     file_path, repo_path, url_domain, decision, decision_source, permission_mode)
@@ -33,17 +37,20 @@ ON CONFLICT (tool_use_id) DO UPDATE SET
     occurred_at     = CASE WHEN tool_calls.occurred_at = 0 THEN excluded.occurred_at
                            WHEN excluded.occurred_at = 0 THEN tool_calls.occurred_at
                            ELSE min(tool_calls.occurred_at, excluded.occurred_at) END,
-    user_key        = coalesce(nullif(excluded.user_key, ''), tool_calls.user_key),
-    session_id      = coalesce(nullif(excluded.session_id, ''), tool_calls.session_id),
-    repo            = coalesce(nullif(excluded.repo, ''), tool_calls.repo),
-    tool_name       = coalesce(nullif(excluded.tool_name, ''), tool_calls.tool_name),
-    command         = coalesce(nullif(excluded.command, ''), tool_calls.command),
-    file_path       = coalesce(nullif(excluded.file_path, ''), tool_calls.file_path),
-    repo_path       = coalesce(nullif(excluded.repo_path, ''), tool_calls.repo_path),
-    url_domain      = coalesce(nullif(excluded.url_domain, ''), tool_calls.url_domain),
-    decision        = coalesce(nullif(excluded.decision, ''), tool_calls.decision),
-    decision_source = coalesce(nullif(excluded.decision_source, ''), tool_calls.decision_source),
-    permission_mode = coalesce(nullif(excluded.permission_mode, ''), tool_calls.permission_mode)`
+    user_key        = coalesce(nullif(tool_calls.user_key, ''), excluded.user_key),
+    session_id      = coalesce(nullif(tool_calls.session_id, ''), excluded.session_id),
+    repo            = coalesce(nullif(tool_calls.repo, ''), excluded.repo),
+    tool_name       = coalesce(nullif(tool_calls.tool_name, ''), excluded.tool_name),
+    command         = coalesce(nullif(tool_calls.command, ''), excluded.command),
+    file_path       = coalesce(nullif(tool_calls.file_path, ''), excluded.file_path),
+    repo_path       = coalesce(nullif(tool_calls.repo_path, ''), excluded.repo_path),
+    url_domain      = coalesce(nullif(tool_calls.url_domain, ''), excluded.url_domain),
+    decision        = CASE WHEN excluded.decision = 'reject' THEN 'reject'
+                           ELSE coalesce(nullif(tool_calls.decision, ''), excluded.decision) END,
+    decision_source = CASE WHEN excluded.decision = 'reject' AND tool_calls.decision <> 'reject'
+                           THEN excluded.decision_source
+                           ELSE coalesce(nullif(tool_calls.decision_source, ''), excluded.decision_source) END,
+    permission_mode = coalesce(nullif(tool_calls.permission_mode, ''), excluded.permission_mode)`
 
 const selectCallsSince = `
 SELECT tool_use_id, occurred_at, user_key, session_id, repo, tool_name, command, file_path,
@@ -52,7 +59,8 @@ FROM tool_calls
 WHERE occurred_at >= ?
 ORDER BY occurred_at, tool_use_id`
 
-// UpsertCalls merges calls in one BEGIN IMMEDIATE transaction.
+// UpsertCalls merges calls in one BEGIN IMMEDIATE transaction. Halves of one call merge in
+// either order; see upsertCall for the first-write-wins and sticky-reject rules.
 func (s *Store) UpsertCalls(ctx context.Context, calls []toolcall.Call) error {
 	if len(calls) == 0 {
 		return nil

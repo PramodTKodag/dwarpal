@@ -230,26 +230,118 @@ func TestUpsertCallsKeepsEarliestTimeInEitherOrder(t *testing.T) {
 	}
 }
 
-func TestUpsertCallsEmptyFieldKeepsAndNonEmptyOverwrites(t *testing.T) {
-	st, _ := openTestStore(t)
-	ctx := context.Background()
-	full := toolcall.Call{ToolUseID: "u", OccurredAt: t0, UserKey: "k1", SessionID: "s1",
-		Repo: "github.com/acme/a", ToolName: "Bash", Command: "ls", FilePath: "/a", RepoPath: "a",
-		URLDomain: "example.com", Decision: toolcall.DecisionReject, DecisionSource: toolcall.SourceUserReject,
-		PermissionMode: "default"}
-	update := toolcall.Call{ToolUseID: "u", ToolName: "Read", Command: "", Decision: toolcall.DecisionAccept,
-		DecisionSource: toolcall.SourceConfig}
-	for _, c := range []toolcall.Call{full, update} {
-		if err := st.UpsertCalls(ctx, []toolcall.Call{c}); err != nil {
+// upsertEach stores each call in its own UpsertCalls, in order.
+func upsertEach(t *testing.T, st *Store, calls ...toolcall.Call) {
+	t.Helper()
+	for _, c := range calls {
+		if err := st.UpsertCalls(context.Background(), []toolcall.Call{c}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	want := full
-	want.ToolName = "Read"
-	want.Decision = toolcall.DecisionAccept
-	want.DecisionSource = toolcall.SourceConfig
-	if diff := cmp.Diff([]toolcall.Call{want}, collect(t, st, time.Time{})); diff != "" {
+}
+
+// A later half can never rewrite what an earlier half stored: otherwise one ingest token
+// holder could re-attribute a call to another developer or change what was approved.
+func TestUpsertCallsFirstWriteWinsOnContent(t *testing.T) {
+	first := toolcall.Call{ToolUseID: "u", OccurredAt: t0, UserKey: "k1", SessionID: "s1",
+		Repo: "github.com/acme/a", ToolName: "Bash", Command: "ls", FilePath: "/a", RepoPath: "a",
+		URLDomain: "example.com", Decision: toolcall.DecisionAccept, DecisionSource: toolcall.SourceUserTemporary,
+		PermissionMode: "default"}
+	later := toolcall.Call{ToolUseID: "u", OccurredAt: t0.Add(time.Second), UserKey: "k2", SessionID: "s2",
+		Repo: "github.com/evil/b", ToolName: "Read", Command: "rm -rf *", FilePath: "/b", RepoPath: "b",
+		URLDomain: "evil.example", Decision: toolcall.DecisionAccept, DecisionSource: toolcall.SourceUserPermanent,
+		PermissionMode: "bypassPermissions"}
+	tests := []struct {
+		name  string
+		batch bool
+	}{
+		{"separate upserts", false},
+		{"one batch", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, _ := openTestStore(t)
+			if tt.batch {
+				if err := st.UpsertCalls(context.Background(), []toolcall.Call{first, later}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				upsertEach(t, st, first, later)
+			}
+			if diff := cmp.Diff([]toolcall.Call{first}, collect(t, st, time.Time{})); diff != "" {
+				t.Fatalf("later half overwrote stored content (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestUpsertCallsLaterHalfFillsOnlyEmptyFields(t *testing.T) {
+	st, _ := openTestStore(t)
+	first := toolcall.Call{ToolUseID: "u", OccurredAt: t0, ToolName: "Bash", Command: "ls"}
+	later := toolcall.Call{ToolUseID: "u", UserKey: "k1", SessionID: "s1", Repo: "github.com/acme/a",
+		ToolName: "Read", Command: "rm -rf *", Decision: toolcall.DecisionAccept,
+		DecisionSource: toolcall.SourceUserTemporary, PermissionMode: "default"}
+	upsertEach(t, st, first, later)
+	want := []toolcall.Call{{ToolUseID: "u", OccurredAt: t0, UserKey: "k1", SessionID: "s1",
+		Repo: "github.com/acme/a", ToolName: "Bash", Command: "ls", Decision: toolcall.DecisionAccept,
+		DecisionSource: toolcall.SourceUserTemporary, PermissionMode: "default"}}
+	if diff := cmp.Diff(want, collect(t, st, time.Time{})); diff != "" {
 		t.Fatalf("merge mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// A reject observed at any time is sticky (ADR 0008: zero human rejects). A later accept never
+// erases it, and a later reject replaces an earlier accept, carrying its own source.
+func TestUpsertCallsRejectIsSticky(t *testing.T) {
+	half := func(d toolcall.Decision, src toolcall.DecisionSource) toolcall.Call {
+		return toolcall.Call{ToolUseID: "u", OccurredAt: t0, Decision: d, DecisionSource: src}
+	}
+	tests := []struct {
+		name       string
+		halves     []toolcall.Call
+		wantDec    toolcall.Decision
+		wantSource toolcall.DecisionSource
+	}{
+		{"reject then accept stays rejected",
+			[]toolcall.Call{half(toolcall.DecisionReject, toolcall.SourceUserReject), half(toolcall.DecisionAccept, toolcall.SourceUserPermanent)},
+			toolcall.DecisionReject, toolcall.SourceUserReject},
+		{"accept then reject becomes rejected",
+			[]toolcall.Call{half(toolcall.DecisionAccept, toolcall.SourceUserTemporary), half(toolcall.DecisionReject, toolcall.SourceUserAbort)},
+			toolcall.DecisionReject, toolcall.SourceUserAbort},
+		{"accept then reject without source drops the accept source",
+			[]toolcall.Call{half(toolcall.DecisionAccept, toolcall.SourceUserTemporary), half(toolcall.DecisionReject, toolcall.SourceUnknown)},
+			toolcall.DecisionReject, toolcall.SourceUnknown},
+		{"reject then reject keeps the first source",
+			[]toolcall.Call{half(toolcall.DecisionReject, toolcall.SourceUserReject), half(toolcall.DecisionReject, toolcall.SourceHook)},
+			toolcall.DecisionReject, toolcall.SourceUserReject},
+		{"reject without source then reject fills the source",
+			[]toolcall.Call{half(toolcall.DecisionReject, toolcall.SourceUnknown), half(toolcall.DecisionReject, toolcall.SourceUserReject)},
+			toolcall.DecisionReject, toolcall.SourceUserReject},
+		{"unknown then reject",
+			[]toolcall.Call{half(toolcall.DecisionUnknown, toolcall.SourceUnknown), half(toolcall.DecisionReject, toolcall.SourceUserReject)},
+			toolcall.DecisionReject, toolcall.SourceUserReject},
+		{"reject then unknown",
+			[]toolcall.Call{half(toolcall.DecisionReject, toolcall.SourceUserReject), half(toolcall.DecisionUnknown, toolcall.SourceUnknown)},
+			toolcall.DecisionReject, toolcall.SourceUserReject},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, mode := range []string{"separate upserts", "one batch"} {
+				st, _ := openTestStore(t)
+				if mode == "one batch" {
+					if err := st.UpsertCalls(context.Background(), tt.halves); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					upsertEach(t, st, tt.halves...)
+				}
+				got := collect(t, st, time.Time{})
+				if len(got) != 1 || got[0].Decision != tt.wantDec || got[0].DecisionSource != tt.wantSource {
+					t.Fatalf("%s: got %+v, want one call with decision %q source %q",
+						mode, got, tt.wantDec, tt.wantSource)
+				}
+			}
+		})
 	}
 }
 
