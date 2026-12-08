@@ -22,21 +22,29 @@ var (
 	maxStorable = time.Unix(0, math.MaxInt64)
 )
 
+// SQL literals for the decision values the merge rules depend on, built from the toolcall
+// constants so the SQL cannot drift from them. humanRejectSourcesSQL lists the sources
+// toolcall.Call.HumanRejected accepts.
+const (
+	rejectSQL             = `'` + string(toolcall.DecisionReject) + `'`
+	humanRejectSourcesSQL = `('` + string(toolcall.SourceUserReject) + `', '` + string(toolcall.SourceUserAbort) + `')`
+)
+
 // upsertCall merges a call into tool_calls. First write wins: a later half only fills fields
-// that are still empty and never overwrites a stored value, so one ingest token holder cannot
-// re-attribute or rewrite a call already recorded. occurred_at keeps the earliest known time.
+// that are still empty (occurred_at = 0 counts as empty) and never overwrites a stored value,
+// so one ingest token holder cannot re-attribute, rewrite or re-date a call already recorded.
 //
 // A reject is sticky (ADR 0008): once a call is rejected a later accept never clears it, and a
 // later reject replaces an earlier accept or unknown decision together with its own source.
-// SQLite evaluates every SET expression against the row as it was before the update.
+// When both halves are rejects, a human source replaces a non-human or empty one, never the
+// reverse. SQLite evaluates every SET expression against the row as it was before the update.
 const upsertCall = `
 INSERT INTO tool_calls (tool_use_id, occurred_at, user_key, session_id, repo, tool_name, command,
     file_path, repo_path, url_domain, decision, decision_source, permission_mode)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (tool_use_id) DO UPDATE SET
     occurred_at     = CASE WHEN tool_calls.occurred_at = 0 THEN excluded.occurred_at
-                           WHEN excluded.occurred_at = 0 THEN tool_calls.occurred_at
-                           ELSE min(tool_calls.occurred_at, excluded.occurred_at) END,
+                           ELSE tool_calls.occurred_at END,
     user_key        = coalesce(nullif(tool_calls.user_key, ''), excluded.user_key),
     session_id      = coalesce(nullif(tool_calls.session_id, ''), excluded.session_id),
     repo            = coalesce(nullif(tool_calls.repo, ''), excluded.repo),
@@ -45,9 +53,13 @@ ON CONFLICT (tool_use_id) DO UPDATE SET
     file_path       = coalesce(nullif(tool_calls.file_path, ''), excluded.file_path),
     repo_path       = coalesce(nullif(tool_calls.repo_path, ''), excluded.repo_path),
     url_domain      = coalesce(nullif(tool_calls.url_domain, ''), excluded.url_domain),
-    decision        = CASE WHEN excluded.decision = 'reject' THEN 'reject'
+    decision        = CASE WHEN excluded.decision = ` + rejectSQL + ` THEN ` + rejectSQL + `
                            ELSE coalesce(nullif(tool_calls.decision, ''), excluded.decision) END,
-    decision_source = CASE WHEN excluded.decision = 'reject' AND tool_calls.decision <> 'reject'
+    decision_source = CASE WHEN excluded.decision = ` + rejectSQL + ` AND tool_calls.decision <> ` + rejectSQL + `
+                           THEN excluded.decision_source
+                           WHEN excluded.decision = ` + rejectSQL + `
+                                AND excluded.decision_source IN ` + humanRejectSourcesSQL + `
+                                AND tool_calls.decision_source NOT IN ` + humanRejectSourcesSQL + `
                            THEN excluded.decision_source
                            ELSE coalesce(nullif(tool_calls.decision_source, ''), excluded.decision_source) END,
     permission_mode = coalesce(nullif(tool_calls.permission_mode, ''), excluded.permission_mode)`

@@ -74,7 +74,8 @@ func TestUpsertCallsResultFirstThenDecision(t *testing.T) {
 	if err := st.UpsertCalls(ctx, []toolcall.Call{decision}); err != nil {
 		t.Fatal(err)
 	}
-	want := []toolcall.Call{{ToolUseID: "toolu_2", OccurredAt: t0, ToolName: "Read",
+	// The result half arrived first, so its time stands (first known time wins).
+	want := []toolcall.Call{{ToolUseID: "toolu_2", OccurredAt: t0.Add(time.Second), ToolName: "Read",
 		FilePath: "/home/riya/src/frontend/src/app.ts", RepoPath: "src/app.ts",
 		Decision: toolcall.DecisionAccept, DecisionSource: toolcall.SourceConfig}}
 	if diff := cmp.Diff(want, collect(t, st, time.Time{})); diff != "" {
@@ -201,13 +202,15 @@ func TestQueryTimesOutOfRangeAreRejected(t *testing.T) {
 	}
 }
 
-func TestUpsertCallsKeepsEarliestTimeInEitherOrder(t *testing.T) {
+// The first known time wins: a later half only fills an unknown time, so it can never move a
+// stored call (for example a reject) out of the learn window or into retention.
+func TestUpsertCallsFirstKnownTimeWins(t *testing.T) {
 	tests := []struct {
 		name         string
 		first, later time.Time
 		want         time.Time
 	}{
-		{"later arrives with earlier time", t0.Add(time.Second), t0, t0},
+		{"later arrives with earlier time", t0.Add(time.Second), t0, t0.Add(time.Second)},
 		{"later arrives with later time", t0, t0.Add(time.Second), t0},
 		{"first has unknown time", time.Time{}, t0, t0},
 		{"later has unknown time", t0, time.Time{}, t0},
@@ -275,6 +278,24 @@ func TestUpsertCallsFirstWriteWinsOnContent(t *testing.T) {
 	}
 }
 
+// A forged later half with an ancient time must not move a recorded reject out of the
+// CallsSince window or into DeleteCallsBefore, or it would erase the zero-reject gate.
+func TestUpsertCallsLaterAncientTimeCannotHideReject(t *testing.T) {
+	st, _ := openTestStore(t)
+	ctx := context.Background()
+	reject := toolcall.Call{ToolUseID: "u", OccurredAt: t0, UserKey: "k1", ToolName: "Bash", Command: "ls",
+		Decision: toolcall.DecisionReject, DecisionSource: toolcall.SourceUserReject}
+	forged := toolcall.Call{ToolUseID: "u", OccurredAt: time.Date(1971, 1, 1, 0, 0, 0, 0, time.UTC),
+		Decision: toolcall.DecisionAccept, DecisionSource: toolcall.SourceUserTemporary}
+	upsertEach(t, st, reject, forged)
+	if diff := cmp.Diff([]toolcall.Call{reject}, collect(t, st, t0)); diff != "" {
+		t.Fatalf("reject left the window or changed (-want +got):\n%s", diff)
+	}
+	if n, err := st.DeleteCallsBefore(ctx, t0); err != nil || n != 0 {
+		t.Fatalf("DeleteCallsBefore(t0) deleted %d (err %v), want 0", n, err)
+	}
+}
+
 func TestUpsertCallsLaterHalfFillsOnlyEmptyFields(t *testing.T) {
 	st, _ := openTestStore(t)
 	first := toolcall.Call{ToolUseID: "u", OccurredAt: t0, ToolName: "Bash", Command: "ls"}
@@ -287,6 +308,25 @@ func TestUpsertCallsLaterHalfFillsOnlyEmptyFields(t *testing.T) {
 		DecisionSource: toolcall.SourceUserTemporary, PermissionMode: "default"}}
 	if diff := cmp.Diff(want, collect(t, st, time.Time{})); diff != "" {
 		t.Fatalf("merge mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// The store's notion of a human reject source must match toolcall's HumanRejected predicate:
+// a later reject wins the source exactly when it is a human reject and the stored one is not.
+func TestUpsertCallsHumanRejectSourceMatchesPredicate(t *testing.T) {
+	sources := []toolcall.DecisionSource{toolcall.SourceUnknown, toolcall.SourceConfig, toolcall.SourceHook,
+		toolcall.SourceUserPermanent, toolcall.SourceUserTemporary, toolcall.SourceUserAbort, toolcall.SourceUserReject}
+	for _, src := range sources {
+		t.Run(string(src), func(t *testing.T) {
+			st, _ := openTestStore(t)
+			later := toolcall.Call{ToolUseID: "u", Decision: toolcall.DecisionReject, DecisionSource: src}
+			upsertEach(t, st,
+				toolcall.Call{ToolUseID: "u", Decision: toolcall.DecisionReject, DecisionSource: toolcall.SourceHook}, later)
+			got := collect(t, st, time.Time{})
+			if len(got) != 1 || got[0].HumanRejected() != later.HumanRejected() {
+				t.Fatalf("got %+v, want HumanRejected() = %v", got, later.HumanRejected())
+			}
+		})
 	}
 }
 
@@ -311,9 +351,24 @@ func TestUpsertCallsRejectIsSticky(t *testing.T) {
 		{"accept then reject without source drops the accept source",
 			[]toolcall.Call{half(toolcall.DecisionAccept, toolcall.SourceUserTemporary), half(toolcall.DecisionReject, toolcall.SourceUnknown)},
 			toolcall.DecisionReject, toolcall.SourceUnknown},
-		{"reject then reject keeps the first source",
+		{"accept then reject with hook source",
+			[]toolcall.Call{half(toolcall.DecisionAccept, toolcall.SourceUserTemporary), half(toolcall.DecisionReject, toolcall.SourceHook)},
+			toolcall.DecisionReject, toolcall.SourceHook},
+		{"human reject then non-human reject keeps the human source",
 			[]toolcall.Call{half(toolcall.DecisionReject, toolcall.SourceUserReject), half(toolcall.DecisionReject, toolcall.SourceHook)},
 			toolcall.DecisionReject, toolcall.SourceUserReject},
+		{"non-human reject then human reject takes the human source",
+			[]toolcall.Call{half(toolcall.DecisionReject, toolcall.SourceHook), half(toolcall.DecisionReject, toolcall.SourceUserReject)},
+			toolcall.DecisionReject, toolcall.SourceUserReject},
+		{"config reject then user abort takes the human source",
+			[]toolcall.Call{half(toolcall.DecisionReject, toolcall.SourceConfig), half(toolcall.DecisionReject, toolcall.SourceUserAbort)},
+			toolcall.DecisionReject, toolcall.SourceUserAbort},
+		{"user abort then config reject keeps the human source",
+			[]toolcall.Call{half(toolcall.DecisionReject, toolcall.SourceUserAbort), half(toolcall.DecisionReject, toolcall.SourceConfig)},
+			toolcall.DecisionReject, toolcall.SourceUserAbort},
+		{"human reject then other human reject keeps the first",
+			[]toolcall.Call{half(toolcall.DecisionReject, toolcall.SourceUserAbort), half(toolcall.DecisionReject, toolcall.SourceUserReject)},
+			toolcall.DecisionReject, toolcall.SourceUserAbort},
 		{"reject without source then reject fills the source",
 			[]toolcall.Call{half(toolcall.DecisionReject, toolcall.SourceUnknown), half(toolcall.DecisionReject, toolcall.SourceUserReject)},
 			toolcall.DecisionReject, toolcall.SourceUserReject},
@@ -354,7 +409,7 @@ func TestUpsertCallsMergesDuplicatesInsideOneBatch(t *testing.T) {
 	if err := st.UpsertCalls(context.Background(), batch); err != nil {
 		t.Fatal(err)
 	}
-	want := []toolcall.Call{{ToolUseID: "u", OccurredAt: t0, ToolName: "Bash", Command: "ls",
+	want := []toolcall.Call{{ToolUseID: "u", OccurredAt: t0.Add(time.Second), ToolName: "Bash", Command: "ls",
 		Decision: toolcall.DecisionAccept, DecisionSource: toolcall.SourceConfig}}
 	if diff := cmp.Diff(want, collect(t, st, time.Time{})); diff != "" {
 		t.Fatalf("merge mismatch (-want +got):\n%s", diff)
