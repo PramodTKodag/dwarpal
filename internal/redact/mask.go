@@ -84,16 +84,17 @@ var jsonSecret = regexp.MustCompile(
 // authSchemes are the authorization schemes kept readable in front of a masked value.
 const authSchemes = `(?:bearer|basic|digest|token|negotiate)`
 
-// authorizationHeader matches "Authorization: <credentials>" and "Proxy-Authorization: ..." headers.
-// The scheme is open ended (ApiKey, SSWS, ghs, ...), so the whole value up to the end of the quoted
-// header or the line is masked; only a known scheme word is kept.
+// authorizationHeader matches "Authorization: <credentials>" and "Proxy-Authorization: ..." headers,
+// with or without a space after the colon and with the value optionally quoted. The scheme is open
+// ended (ApiKey, SSWS, ghs, ...), so the whole value up to the end of the quoted header or the line
+// is masked; only a known scheme word is kept. The colon never reaches across a line break.
 var authorizationHeader = regexp.MustCompile(
-	`(?i)([a-z0-9-]*authorization\s*:\s+(?:` + authSchemes + `\s+)?)([^"'\r\n]+)`)
+	`(?i)([a-z0-9-]*authorization[ \t]*:[ \t]*["']?(?:` + authSchemes + `\s+)?)([^"'\r\n]+)`)
 
-// credentialHeader matches other HTTP headers that carry credentials ("X-Api-Key: value"), and
-// authorization headers written without a space after the colon, with or without an auth scheme.
+// credentialHeader matches "X-Api-Key: value" style headers that carry credentials, with or without
+// an auth scheme. Its value is one word, since these headers do not take open-ended schemes.
 var credentialHeader = regexp.MustCompile(
-	`(?i)((?:[a-z0-9-]*authorization|x-[a-z0-9-]*(?:key|token|secret|auth|password|credential|signature)[a-z0-9-]*)\s*:\s*` +
+	`(?i)(x-[a-z0-9-]*(?:key|token|secret|auth|password|credential|signature)[a-z0-9-]*[ \t]*:[ \t]*` +
 		`(?:` + authSchemes + `\s+)?)([^\s"']+)`)
 
 // keyValueSecret matches "key: value" and "key = value" text (YAML, INI, headers) where the key
