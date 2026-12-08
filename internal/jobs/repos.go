@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/PramodTKodag/dwarpal/internal/rules"
@@ -21,7 +23,7 @@ const maxReadBytes = 1 << 20
 var (
 	errNotRegularFile = errors.New("not a regular file")
 	errFileChanged    = errors.New("file changed while opening")
-	errFileTooLarge   = fmt.Errorf("file larger than %d bytes", maxReadBytes)
+	errFileTooLarge   = errors.New("file larger than 1 MiB")
 )
 
 // DiscoverRepos maps normalized repo → absolute checkout path for each immediate child
@@ -36,9 +38,13 @@ var (
 // toolcall.NormalizeRepoURL rejects.
 //
 // Aborts the whole discovery with an error: a .git, commondir or config file that is not a
-// regular file (symlinks are never followed) or is over 1 MiB, a malformed pointer or a
-// config the reader does not understand (ErrGitConfig), two children with the same
+// regular file or is over 1 MiB, a malformed pointer or a config the reader does not
+// understand (ErrGitConfig), a pointer to a missing git dir, two children with the same
 // normalized origin, and a cancelled ctx.
+//
+// The final path component of every file read is never a symlink. Intermediate components
+// are followed (a gitdir or commondir pointer may name any directory); only a file named
+// config is read there, and only its normalized origin is used, never echoed in an error.
 func DiscoverRepos(ctx context.Context, reposDir string) (map[string]string, error) {
 	root, err := filepath.Abs(reposDir)
 	if err != nil {
@@ -147,8 +153,11 @@ func resolveFrom(base, p string) string {
 
 // LoadExisting reads the company file and each discovered repo's .claude/settings.json
 // into rules.Layers. It also returns the discovered repos (empty without ReposDir).
-// A repo without a settings file has no layer. Repo-committed rules are inputs only: they
-// suppress suggestions and are never exported as learned rules.
+// A repo without a settings file has no layer. Repos are read in sorted order, so the first
+// error is deterministic. The final path component of each settings file is never a
+// symlink; intermediate components (such as a committed .claude symlink) are followed.
+// Repo-committed rules are inputs only: they suppress suggestions, are never exported as
+// learned rules, and their rule text is never echoed in an error.
 func LoadExisting(ctx context.Context, opts Options) (rules.Layers, map[string]string, error) {
 	var layers rules.Layers
 	if opts.CompanyFile != "" {
@@ -165,8 +174,8 @@ func LoadExisting(ctx context.Context, opts Options) (rules.Layers, map[string]s
 			return rules.Layers{}, nil, fmt.Errorf("load existing: %w", err)
 		}
 	}
-	for repo, dir := range repos {
-		set, err := readSettings(filepath.Join(dir, ".claude", "settings.json"))
+	for _, repo := range slices.Sorted(maps.Keys(repos)) { // sorted: the first error is deterministic
+		set, err := readSettings(filepath.Join(repos[repo], ".claude", "settings.json"))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -191,37 +200,54 @@ func readSettings(path string) (rules.Set, error) {
 }
 
 // readRegularFile reads a repo- or operator-controlled file of at most maxReadBytes. The
-// path must name a regular file: a symlink, FIFO, device or directory is refused before it
-// is opened, so it can neither be followed nor block the read. The opened file must still be
-// the one Lstat saw. A missing file returns an error matching fs.ErrNotExist. Errors name
-// the file's base name, never its content.
+// final path component must be a regular file: a symlink, FIFO, device or directory is
+// refused before it is opened, so it can neither be followed nor block the read. A missing
+// file returns an error matching fs.ErrNotExist. Errors name the file's base name only,
+// never its full path (pointer files put repo text into paths) or its content.
 func readRegularFile(path string) ([]byte, error) {
 	name := filepath.Base(path)
 	before, err := os.Lstat(path)
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", name, err)
+		return nil, readError(name, err)
 	}
 	if !before.Mode().IsRegular() {
-		return nil, fmt.Errorf("read %s: %w", name, errNotRegularFile)
+		return nil, readError(name, errNotRegularFile)
 	}
-	f, err := os.Open(path) //nolint:gosec // G304: a regular file (checked above) under the operator's --repos dir or --company-file
+	return readChecked(path, before)
+}
+
+// readChecked opens path and reads it only if it is still the file Lstat saw as before.
+// readOpenFlags keep a FIFO swapped in after the Lstat from blocking the open and a symlink
+// swapped in from being followed.
+func readChecked(path string, before fs.FileInfo) ([]byte, error) {
+	name := filepath.Base(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|readOpenFlags, 0) //nolint:gosec // G304: a regular file (Lstat-checked) under the operator's --repos dir or --company-file
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", name, err)
+		return nil, readError(name, err)
 	}
 	defer func() { _ = f.Close() }()
 	after, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", name, err)
+		return nil, readError(name, err)
 	}
 	if !os.SameFile(before, after) {
-		return nil, fmt.Errorf("read %s: %w", name, errFileChanged)
+		return nil, readError(name, errFileChanged)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxReadBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", name, err)
+		return nil, readError(name, err)
 	}
 	if len(data) > maxReadBytes {
-		return nil, fmt.Errorf("read %s: %w", name, errFileTooLarge)
+		return nil, readError(name, errFileTooLarge)
 	}
 	return data, nil
+}
+
+// readError wraps err under the file's base name. It drops the path of an *fs.PathError,
+// keeping the underlying error, so a missing file still matches fs.ErrNotExist.
+func readError(name string, err error) error {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+		err = pathErr.Err
+	}
+	return fmt.Errorf("read %s: %w", name, err)
 }

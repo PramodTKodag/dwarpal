@@ -56,6 +56,24 @@ func TestWithLockRefusesWhenHeld(t *testing.T) {
 	}
 }
 
+func TestWithLockNested(t *testing.T) {
+	dir := t.TempDir()
+	var inner error
+	innerRan := false
+	if err := WithLock(dir, func() error {
+		inner = WithLock(dir, func() error { innerRan = true; return nil })
+		return nil
+	}); err != nil {
+		t.Fatalf("outer WithLock error = %v", err)
+	}
+	if !errors.Is(inner, ErrLocked) {
+		t.Errorf("nested WithLock error = %v, want ErrLocked", inner)
+	}
+	if innerRan {
+		t.Error("nested fn ran while the outer lock was held")
+	}
+}
+
 func TestWithLockReleases(t *testing.T) {
 	dir := t.TempDir()
 	for range 2 {

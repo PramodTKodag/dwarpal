@@ -23,6 +23,14 @@ func TestOriginURL(t *testing.T) {
 		{"key-only boolean", "[core]\n  bare\n[remote \"origin\"]\n  url = https://github.com/acme/web\n", "https://github.com/acme/web", true},
 		{"no origin", "[core]\n  bare = false\n", "", false},
 		{"empty file", "", "", false},
+		{"text after closing quote is a comment", "[remote \"origin\"]\n  url = \"https://h/a/b\" ;\"x\"\n", "https://h/a/b", true},
+		{"comment marker inside quotes", "[remote \"origin\"]\n  url = \"https://h/a#b;c\"\n", "https://h/a#b;c", true},
+		{"escapes in a quoted value", "[remote \"origin\"]\n  url = \"https://h/a\\\"b\\\\c\"\n", "https://h/a\"b\\c", true},
+		{"header comment containing ]", "[remote \"origin\"] # see [x]\n  url = https://github.com/acme/web\n", "https://github.com/acme/web", true},
+		{"backslash at the end of a comment", "[remote \"origin\"]\n  url = https://github.com/acme/web ; see \\\n", "https://github.com/acme/web", true},
+		{"backslash at the end of a header comment", "[remote \"origin\"] ; see \\\n  url = https://github.com/acme/web\n", "https://github.com/acme/web", true},
+		{"key-only boolean with a comment", "[core]\n  bare ; a = b\n[remote \"origin\"]\n  url = https://github.com/acme/web\n", "https://github.com/acme/web", true},
+		{"subsection escapes", "[remote \"ori\\gin\"]\n  url = https://github.com/acme/web\n", "https://github.com/acme/web", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -39,11 +47,18 @@ func TestOriginURL(t *testing.T) {
 
 func TestOriginURLRejectsUnknownSyntax(t *testing.T) {
 	for name, config := range map[string]string{
-		"unclosed section":    "[remote \"origin\"\n  url = x\n",
-		"unquoted subsection": "[remote origin]\n  url = x\n",
-		"bad key":             "[core]\n  =x\n",
-		"continuation":        "[remote \"origin\"]\n  url = https://a/\\\n",
-		"unterminated quote":  "[remote \"origin\"]\n  url = \"https://a\n",
+		"unclosed section":              "[remote \"origin\"\n  url = x\n",
+		"unquoted subsection":           "[remote origin]\n  url = x\n",
+		"bad key":                       "[core]\n  =x\n",
+		"continuation":                  "[remote \"origin\"]\n  url = https://a/\\\n",
+		"unterminated quote":            "[remote \"origin\"]\n  url = \"https://a\n",
+		"text after closing quote":      "[remote \"origin\"]\n  url = \"https://a\" x\n",
+		"unknown escape":                "[remote \"origin\"]\n  url = \"https://a\\q\"\n",
+		"quote inside unquoted value":   "[remote \"origin\"]\n  url = https://a\"b\"\n",
+		"continuation inside quotes":    "[remote \"origin\"]\n  url = \"https://a\\\n",
+		"text after section header":     "[core] bare = true\n",
+		"unterminated subsection":       "[remote \"origin]\n  url = x\n",
+		"text between subsection and ]": "[remote \"origin\" x]\n  url = x\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, _, err := originURL([]byte(config))

@@ -149,47 +149,100 @@ func TestDiscoverReposCanceled(t *testing.T) {
 	}
 }
 
+// validGitDir creates a git dir outside reposDir whose config has a valid origin, so a
+// refusal test can only fail through the S24 guard, never through a missing file.
+func validGitDir(t *testing.T) string {
+	t.Helper()
+	gitDir := filepath.Join(t.TempDir(), "web.git")
+	writeFile(t, filepath.Join(gitDir, "config"), originConfig("https://github.com/acme/web"))
+	return gitDir
+}
+
 // TestDiscoverReposRefusesNonRegularFiles covers S24 for git metadata: the .git pointer
 // file, the commondir pointer and the config file must be regular files at most 1 MiB.
+// Every setup would otherwise resolve to a valid origin config.
 func TestDiscoverReposRefusesNonRegularFiles(t *testing.T) {
-	tests := map[string]func(t *testing.T, reposDir, target string){
-		".git pointer symlink": func(t *testing.T, reposDir, target string) {
-			writeFile(t, target, "gitdir: "+filepath.Join(reposDir, "modules", "web")+"\n")
-			symlink(t, target, filepath.Join(reposDir, "web", ".git"))
-		},
-		"config symlink": func(t *testing.T, reposDir, target string) {
+	tests := map[string]struct {
+		setup func(t *testing.T, web, target string)
+		want  error
+	}{
+		".git pointer symlink": {func(t *testing.T, web, target string) {
+			writeFile(t, target, "gitdir: "+validGitDir(t)+"\n")
+			symlink(t, target, filepath.Join(web, ".git"))
+		}, errNotRegularFile},
+		".git symlink to a git directory": {func(t *testing.T, web, _ string) {
+			symlink(t, validGitDir(t), filepath.Join(web, ".git"))
+		}, errNotRegularFile},
+		"oversized .git pointer": {func(t *testing.T, web, _ string) {
+			writeFile(t, filepath.Join(web, ".git"), "gitdir: "+validGitDir(t)+"\n"+oversized())
+		}, errFileTooLarge},
+		"config symlink": {func(t *testing.T, web, target string) {
 			writeFile(t, target, originConfig("https://github.com/acme/web"))
-			symlink(t, target, filepath.Join(reposDir, "web", ".git", "config"))
-		},
-		"config symlink to /dev/zero": func(t *testing.T, reposDir, _ string) {
-			symlink(t, "/dev/zero", filepath.Join(reposDir, "web", ".git", "config"))
-		},
-		"config is a directory": func(t *testing.T, reposDir, _ string) {
-			if err := os.MkdirAll(filepath.Join(reposDir, "web", ".git", "config"), 0o755); err != nil {
+			symlink(t, target, filepath.Join(web, ".git", "config"))
+		}, errNotRegularFile},
+		"config symlink to /dev/zero": {func(t *testing.T, web, _ string) {
+			symlink(t, "/dev/zero", filepath.Join(web, ".git", "config"))
+		}, errNotRegularFile},
+		"config is a directory": {func(t *testing.T, web, _ string) {
+			if err := os.MkdirAll(filepath.Join(web, ".git", "config"), 0o755); err != nil {
 				t.Fatal(err)
 			}
+		}, errNotRegularFile},
+		"commondir symlink": {func(t *testing.T, web, target string) {
+			writeFile(t, target, validGitDir(t)+"\n")
+			symlink(t, target, filepath.Join(web, ".git", "commondir"))
+		}, errNotRegularFile},
+		"oversized commondir": {func(t *testing.T, web, _ string) {
+			writeFile(t, filepath.Join(web, ".git", "commondir"), validGitDir(t)+"\n"+oversized())
+		}, errFileTooLarge},
+		"oversized config": {func(t *testing.T, web, _ string) {
+			writeFile(t, filepath.Join(web, ".git", "config"), oversized())
+		}, errFileTooLarge},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			reposDir := t.TempDir()
+			web := filepath.Join(reposDir, "web")
+			if err := os.MkdirAll(web, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tt.setup(t, web, filepath.Join(t.TempDir(), "target"))
+			err := errWithin(t, func() error {
+				_, err := DiscoverRepos(t.Context(), reposDir)
+				return err
+			})
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("DiscoverRepos error = %v, want %v", err, tt.want)
+			}
+			if strings.Contains(err.Error(), "SECRET-MARKER") || strings.Contains(err.Error(), "acme") {
+				t.Errorf("DiscoverRepos error %q echoes file content", err)
+			}
+		})
+	}
+}
+
+// TestDiscoverReposErrorOmitsPointerText: a gitdir or commondir pointer names a path that
+// is repo-controlled text, so a missing target must not echo it (only base names).
+func TestDiscoverReposErrorOmitsPointerText(t *testing.T) {
+	const marker = "POINTER-MARKER"
+	tests := map[string]func(t *testing.T, web string){
+		"gitdir": func(t *testing.T, web string) {
+			writeFile(t, filepath.Join(web, ".git"), "gitdir: "+filepath.Join(t.TempDir(), marker)+"\n")
 		},
-		"commondir symlink": func(t *testing.T, reposDir, target string) {
-			writeFile(t, target, "../..\n")
-			symlink(t, target, filepath.Join(reposDir, "web", ".git", "commondir"))
-		},
-		"oversized config": func(t *testing.T, reposDir, _ string) {
-			writeFile(t, filepath.Join(reposDir, "web", ".git", "config"), oversized())
+		"commondir": func(t *testing.T, web string) {
+			writeFile(t, filepath.Join(web, ".git", "commondir"), filepath.Join(t.TempDir(), marker)+"\n")
 		},
 	}
 	for name, setup := range tests {
 		t.Run(name, func(t *testing.T) {
 			reposDir := t.TempDir()
-			setup(t, reposDir, filepath.Join(t.TempDir(), "target"))
-			err := errWithin(t, func() error {
-				_, err := DiscoverRepos(t.Context(), reposDir)
-				return err
-			})
-			if err == nil {
-				t.Fatal("DiscoverRepos: want an error")
+			setup(t, filepath.Join(reposDir, "web"))
+			_, err := DiscoverRepos(t.Context(), reposDir)
+			if !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("DiscoverRepos error = %v, want fs.ErrNotExist", err)
 			}
-			if strings.Contains(err.Error(), "SECRET-MARKER") || strings.Contains(err.Error(), "acme") {
-				t.Errorf("DiscoverRepos error %q echoes file content", err)
+			if strings.Contains(err.Error(), marker) {
+				t.Errorf("DiscoverRepos error %q echoes pointer text", err)
 			}
 		})
 	}
@@ -249,54 +302,56 @@ func TestLoadExistingErrors(t *testing.T) {
 // over 1 MiB is an error, never followed, opened or read whole.
 func TestLoadExistingRefusesNonRegularSettings(t *testing.T) {
 	valid := `{"permissions":{"deny":["Bash(sudo *)"]}}`
-	tests := map[string]func(t *testing.T, settings string){
-		"symlink to a regular file": func(t *testing.T, settings string) {
+	// Valid JSON padded past the cap, so only the size guard can refuse it.
+	oversizedSettings := `{"permissions":{"deny":["Bash(sudo *)"]},"pad":"` + oversized() + `"}`
+	tests := map[string]struct {
+		setup func(t *testing.T, settings string)
+		want  error
+	}{
+		"symlink to a regular file": {func(t *testing.T, settings string) {
 			target := filepath.Join(t.TempDir(), "settings.json")
 			writeFile(t, target, valid)
 			symlink(t, target, settings)
-		},
-		"symlink to /dev/zero": func(t *testing.T, settings string) {
+		}, errNotRegularFile},
+		"symlink to /dev/zero": {func(t *testing.T, settings string) {
 			symlink(t, "/dev/zero", settings)
-		},
-		"directory": func(t *testing.T, settings string) {
+		}, errNotRegularFile},
+		"directory": {func(t *testing.T, settings string) {
 			if err := os.MkdirAll(settings, 0o755); err != nil {
 				t.Fatal(err)
 			}
-		},
-		"oversized": func(t *testing.T, settings string) {
-			writeFile(t, settings, oversized())
-		},
+		}, errNotRegularFile},
+		"oversized": {func(t *testing.T, settings string) {
+			writeFile(t, settings, oversizedSettings)
+		}, errFileTooLarge},
 	}
-	for name, setup := range tests {
+	for name, tt := range tests {
 		t.Run("repo "+name, func(t *testing.T) {
 			reposDir := t.TempDir()
 			web := checkout(t, reposDir, "web", "https://github.com/acme/web.git")
-			setup(t, filepath.Join(web, ".claude", "settings.json"))
+			tt.setup(t, filepath.Join(web, ".claude", "settings.json"))
 			err := errWithin(t, func() error {
 				_, _, err := LoadExisting(t.Context(), Options{ReposDir: reposDir})
 				return err
 			})
-			assertRefused(t, err)
+			assertRefused(t, err, tt.want)
 		})
 		t.Run("company "+name, func(t *testing.T) {
 			company := filepath.Join(t.TempDir(), "managed-settings.json")
-			setup(t, company)
+			tt.setup(t, company)
 			err := errWithin(t, func() error {
 				_, _, err := LoadExisting(t.Context(), Options{CompanyFile: company})
 				return err
 			})
-			assertRefused(t, err)
+			assertRefused(t, err, tt.want)
 		})
 	}
 }
 
-func assertRefused(t *testing.T, err error) {
+func assertRefused(t *testing.T, err, want error) {
 	t.Helper()
-	if err == nil {
-		t.Fatal("LoadExisting: want an error")
-	}
-	if errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("LoadExisting error = %v, want a refusal, not a missing file", err)
+	if !errors.Is(err, want) {
+		t.Fatalf("LoadExisting error = %v, want %v", err, want)
 	}
 	if strings.Contains(err.Error(), "SECRET-MARKER") || strings.Contains(err.Error(), "sudo") {
 		t.Errorf("LoadExisting error %q echoes file content", err)
@@ -315,13 +370,38 @@ func TestReadRegularFileCap(t *testing.T) {
 	}
 
 	writeFile(t, path, oversized())
-	if _, err := readRegularFile(path); !errors.Is(err, errFileTooLarge) {
-		t.Errorf("readRegularFile over the cap error = %v, want errFileTooLarge", err)
+	_, err = readRegularFile(path)
+	if !errors.Is(err, errFileTooLarge) {
+		t.Fatalf("readRegularFile over the cap error = %v, want errFileTooLarge", err)
+	}
+	if want := "read settings.json: file larger than 1 MiB"; err.Error() != want {
+		t.Errorf("readRegularFile error = %q, want %q", err, want)
 	}
 }
 
 func TestReadRegularFileMissing(t *testing.T) {
-	if _, err := readRegularFile(filepath.Join(t.TempDir(), "missing")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("readRegularFile error = %v, want fs.ErrNotExist", err)
+	dir := t.TempDir()
+	_, err := readRegularFile(filepath.Join(dir, "missing"))
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("readRegularFile error = %v, want fs.ErrNotExist", err)
+	}
+	if strings.Contains(err.Error(), dir) {
+		t.Errorf("readRegularFile error %q names the full path, want the base name only", err)
+	}
+}
+
+// TestLoadExistingFirstErrorIsDeterministic: repos are read in sorted order, so with two
+// bad settings files the error always names the first repo.
+func TestLoadExistingFirstErrorIsDeterministic(t *testing.T) {
+	reposDir := t.TempDir()
+	for _, name := range []string{"web", "api"} {
+		dir := checkout(t, reposDir, name, "https://github.com/acme/"+name+".git")
+		writeFile(t, filepath.Join(dir, ".claude", "settings.json"), `{"permissions":{"allow":["Bash("]}}`)
+	}
+	for range 20 {
+		_, _, err := LoadExisting(t.Context(), Options{ReposDir: reposDir})
+		if err == nil || !strings.Contains(err.Error(), "github.com/acme/api:") {
+			t.Fatalf("LoadExisting error = %v, want the github.com/acme/api error", err)
+		}
 	}
 }

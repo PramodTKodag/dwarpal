@@ -41,58 +41,161 @@ func originURL(data []byte) (url string, ok bool, err error) {
 	return "", false, nil
 }
 
-// parseSection reads `[name]` or `[name "subsection"]`. Section names are
-// case-insensitive (returned lower-cased); subsections are case-sensitive.
+// parseSection reads `[name]` or `[name "subsection"]`, optionally followed by a comment.
+// Section names are case-insensitive (returned lower-cased); subsections are case-sensitive
+// and, as in git, a backslash keeps the next character.
 func parseSection(line string) (name, sub string, err error) {
-	end := strings.LastIndexByte(line, ']')
-	if end < 0 || strings.TrimSpace(stripComment(line[end+1:])) != "" {
+	body := line[1:]
+	end := strings.IndexAny(body, " \t]")
+	if end < 0 {
 		return "", "", fmt.Errorf("bad section header: %w", ErrGitConfig)
 	}
-	inner := strings.TrimSpace(line[1:end])
-	name, rest, hasSub := strings.Cut(inner, " ")
+	name = body[:end]
 	if !validKey(name) {
 		return "", "", fmt.Errorf("bad section name: %w", ErrGitConfig)
 	}
-	if !hasSub {
-		return strings.ToLower(name), "", nil
+	rest := strings.TrimLeft(body[end:], " \t")
+	if quoted, ok := strings.CutPrefix(rest, `"`); ok {
+		if sub, rest, err = scanSubsection(quoted); err != nil {
+			return "", "", err
+		}
 	}
-	rest = strings.TrimSpace(rest)
-	if len(rest) < 2 || rest[0] != '"' || rest[len(rest)-1] != '"' {
-		return "", "", fmt.Errorf("bad subsection: %w", ErrGitConfig)
+	after, closed := strings.CutPrefix(rest, "]")
+	if !closed || !isBlankOrComment(after) {
+		return "", "", fmt.Errorf("bad section header: %w", ErrGitConfig)
 	}
-	return strings.ToLower(name), strings.ReplaceAll(rest[1:len(rest)-1], `\"`, `"`), nil
+	return strings.ToLower(name), sub, nil
 }
 
-// parseEntry reads `key = value` or a key-only boolean.
-func parseEntry(line string) (key, value string, err error) {
-	if strings.HasSuffix(line, `\`) {
-		return "", "", fmt.Errorf("line continuations: %w", ErrGitConfig)
+// scanSubsection reads a subsection name up to its closing quote and returns the text
+// after the quote.
+func scanSubsection(s string) (sub, rest string, err error) {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '"':
+			return b.String(), s[i+1:], nil
+		case '\\':
+			i++
+			if i == len(s) {
+				return "", "", fmt.Errorf("bad subsection: %w", ErrGitConfig)
+			}
+		}
+		b.WriteByte(s[i])
 	}
-	key, value, hasValue := strings.Cut(line, "=")
-	key = strings.TrimSpace(key)
+	return "", "", fmt.Errorf("bad subsection: %w", ErrGitConfig)
+}
+
+// parseEntry reads `key = value` or a key-only boolean, optionally followed by a comment.
+func parseEntry(line string) (key, value string, err error) {
+	end := strings.IndexAny(line, " \t=;#")
+	if end < 0 {
+		end = len(line)
+	}
+	key = line[:end]
 	if !validKey(key) {
 		return "", "", fmt.Errorf("bad key: %w", ErrGitConfig)
 	}
-	if !hasValue {
+	rest := strings.TrimLeft(line[end:], " \t")
+	if isBlankOrComment(rest) {
 		return key, "true", nil
 	}
-	value = strings.TrimSpace(value)
-	if strings.HasPrefix(value, `"`) {
-		end := strings.LastIndexByte(value, '"')
-		if end == 0 || strings.TrimSpace(stripComment(value[end+1:])) != "" {
-			return "", "", fmt.Errorf("bad quoted value: %w", ErrGitConfig)
-		}
-		return key, value[1:end], nil
+	if rest[0] != '=' {
+		return "", "", fmt.Errorf("bad key: %w", ErrGitConfig)
 	}
-	return key, strings.TrimSpace(stripComment(value)), nil
+	value, err = parseValue(rest[1:])
+	if err != nil {
+		return "", "", err
+	}
+	return key, value, nil
 }
 
-// stripComment drops a trailing `#` or `;` comment.
-func stripComment(s string) string {
-	if i := strings.IndexAny(s, "#;"); i >= 0 {
-		return s[:i]
+// gitEscapes are the backslash escapes git accepts in a value; any other is ErrGitConfig.
+var gitEscapes = map[byte]byte{'\\': '\\', '"': '"', 'n': '\n', 't': '\t', 'b': '\b'}
+
+// parseValue reads a value that is either fully quoted or unquoted. After a closing quote
+// only whitespace or a comment may follow. A quote inside an unquoted value, an unknown
+// escape and a trailing backslash (line continuation) are ErrGitConfig.
+func parseValue(s string) (string, error) {
+	s = strings.TrimLeft(s, " \t")
+	quoted, ok := strings.CutPrefix(s, `"`)
+	if !ok {
+		return scanUnquoted(s)
 	}
-	return s
+	value, rest, err := scanQuoted(quoted)
+	if err != nil {
+		return "", err
+	}
+	if !isBlankOrComment(rest) {
+		return "", fmt.Errorf("text after quoted value: %w", ErrGitConfig)
+	}
+	return value, nil
+}
+
+// scanQuoted reads up to the first unescaped quote and returns the text after it.
+func scanQuoted(s string) (value, rest string, err error) {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch c {
+		case '"':
+			return b.String(), s[i+1:], nil
+		case '\\':
+			i++
+			if c, err = unescape(s, i); err != nil {
+				return "", "", err
+			}
+		}
+		b.WriteByte(c)
+	}
+	return "", "", fmt.Errorf("unterminated quote: %w", ErrGitConfig)
+}
+
+// scanUnquoted reads up to a comment and drops trailing literal whitespace.
+func scanUnquoted(s string) (string, error) {
+	var b strings.Builder
+	keep := 0 // length up to the last character that is not literal whitespace
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch c {
+		case ';', '#':
+			return b.String()[:keep], nil
+		case '"':
+			return "", fmt.Errorf("quote inside unquoted value: %w", ErrGitConfig)
+		case '\\':
+			i++
+			var err error
+			if c, err = unescape(s, i); err != nil {
+				return "", err
+			}
+			b.WriteByte(c)
+			keep = b.Len()
+			continue
+		}
+		b.WriteByte(c)
+		if c != ' ' && c != '\t' {
+			keep = b.Len()
+		}
+	}
+	return b.String()[:keep], nil
+}
+
+// unescape decodes the escape character at s[i], the byte after a backslash.
+func unescape(s string, i int) (byte, error) {
+	if i == len(s) {
+		return 0, fmt.Errorf("line continuations: %w", ErrGitConfig)
+	}
+	c, ok := gitEscapes[s[i]]
+	if !ok {
+		return 0, fmt.Errorf("bad escape: %w", ErrGitConfig)
+	}
+	return c, nil
+}
+
+// isBlankOrComment reports whether s is empty, whitespace or starts a `#`/`;` comment.
+func isBlankOrComment(s string) bool {
+	s = strings.TrimLeft(s, " \t")
+	return s == "" || s[0] == '#' || s[0] == ';'
 }
 
 // validKey reports whether s is a git section or variable name: alphanumeric, with
