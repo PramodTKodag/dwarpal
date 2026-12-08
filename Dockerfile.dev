@@ -2,13 +2,14 @@
 # Containerized validation and dev build loop. Nothing is installed on the host; it only needs Docker.
 # No sources are copied in: the repo is mounted at /work at run time (so .dockerignore is irrelevant).
 #
-# Build:
-#   docker build -f Dockerfile.dev -t dwarpal-dev:local .
-# Run any command as the host user, with caches in the named volume dwarpal-dev-cache:
-#   docker run --rm --user "$(id -u):$(id -g)" -v dwarpal-dev-cache:/cache -v "$PWD":/work -w /work \
-#     dwarpal-dev:local make fmt-check lint test race vuln
+# Use make; it builds this image and runs each target in it (see `make help`):
+#   make dev-image    build dwarpal-dev:local (rebuilds only when this file changes)
+#   make check        gofmt, golangci-lint, tests, race tests, build and govulncheck in the container
+#   make dev-shell    interactive shell in the container
+# The container runs as the host user, with Go caches in the named volume dwarpal-dev-cache.
 # The image sets HOME, GOCACHE, GOMODCACHE, XDG_CACHE_HOME and git's safe.directory=/work.
-# Build loop (air, watches Go files, uses .air.toml): add `-t` and run `air`; stop with Ctrl-C.
+# IN_DEV_CONTAINER=1 tells the Makefile to run tools directly instead of starting another container.
+# `make dev-build` runs air once, from .air.toml.
 # Pins: golangci-lint and govulncheck match .github/workflows/ci.yml; Go image digest matches Dockerfile.
 
 FROM golang:1.26@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62
@@ -49,6 +50,7 @@ ENV HOME=/cache/home \
     GOCACHE=/cache/go-build \
     GOMODCACHE=/cache/go-mod \
     XDG_CACHE_HOME=/cache/xdg \
+    IN_DEV_CONTAINER=1 \
     GIT_CONFIG_COUNT=1 \
     GIT_CONFIG_KEY_0=safe.directory \
     GIT_CONFIG_VALUE_0=/work
