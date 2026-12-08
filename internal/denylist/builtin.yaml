@@ -6,7 +6,8 @@
 #   - Other spellings of a delete: rm -rf /*, rm -fr /, rm -r -f /, rm --recursive --force /.
 #   - Refspec force push: git push origin +main.
 #   - Reading secrets through a shell: cat .env, head ~/.ssh/id_ed25519. Read rules cover the
-#     Read tool only.
+#     Read tool only. Learning never suggests a rule for cat, head, grep or other commands that
+#     print file content, but a hand-written allow rule for them is not blocked.
 #   - Wrappers and quoting: sudo/env/exec/bash -c are not stripped before a deny rule is checked,
 #     and a quoted or escaped head (\rm) escapes it.
 #   - Pipe into a shell via process substitution or command substitution: bash <(curl ...),

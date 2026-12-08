@@ -12,15 +12,17 @@ type depthRule struct {
 	depth int
 }
 
-// depthTable lists known CLIs. The longest matching words entry wins.
-// Commands not listed use their name plus first argument.
+// neverLearned is the depth of a subcommand group that is never learned as a whole, because
+// it mixes read-only and destructive subcommands; only its listed subcommands are learned.
+const neverLearned = 0
+
+// depthTable lists known CLIs. The longest matching words entry wins; words match without case.
+// Commands not listed use their name plus first argument. Commands that print file content
+// (cat, grep, ...) are in neverGeneralize instead.
 var depthTable = []depthRule{
 	// read-only basics: the command name alone
-	{[]string{"cat"}, 1}, {[]string{"cd"}, 1}, {[]string{"df"}, 1},
-	{[]string{"diff"}, 1}, {[]string{"du"}, 1}, {[]string{"echo"}, 1}, {[]string{"file"}, 1},
-	{[]string{"grep"}, 1}, {[]string{"head"}, 1}, {[]string{"ls"}, 1},
-	{[]string{"pwd"}, 1}, {[]string{"stat"}, 1},
-	{[]string{"tail"}, 1}, {[]string{"wc"}, 1},
+	{[]string{"cd"}, 1}, {[]string{"df"}, 1}, {[]string{"du"}, 1}, {[]string{"echo"}, 1},
+	{[]string{"ls"}, 1}, {[]string{"pwd"}, 1}, {[]string{"stat"}, 1}, {[]string{"wc"}, 1},
 	{[]string{"which"}, 1}, {[]string{"whoami"}, 1},
 	// command + subcommand
 	{[]string{"bun"}, 2}, {[]string{"cargo"}, 2}, {[]string{"docker"}, 2}, {[]string{"gh"}, 2},
@@ -34,6 +36,22 @@ var depthTable = []depthRule{
 	{[]string{"npm", "run"}, 3}, {[]string{"pnpm", "run"}, 3}, {[]string{"poetry", "run"}, 3},
 	{[]string{"uv", "run"}, 3}, {[]string{"yarn", "run"}, 3},
 	{[]string{"uv", "tool"}, 3}, {[]string{"docker", "container"}, 3},
+	// npm aliases of "npm run"
+	{[]string{"npm", "run-script"}, 3}, {[]string{"npm", "rum"}, 3}, {[]string{"npm", "urn"}, 3},
+	// groups with destructive subcommands (prune, rm, delete, clear, set): read-only ones only
+	{[]string{"git", "stash"}, neverLearned},
+	{[]string{"git", "stash", "list"}, 3}, {[]string{"git", "stash", "show"}, 3},
+	{[]string{"docker", "system"}, neverLearned}, {[]string{"docker", "system", "df"}, 3},
+	{[]string{"docker", "volume"}, neverLearned},
+	{[]string{"docker", "volume", "ls"}, 3}, {[]string{"docker", "volume", "inspect"}, 3},
+	{[]string{"docker", "image"}, neverLearned},
+	{[]string{"docker", "image", "ls"}, 3}, {[]string{"docker", "image", "inspect"}, 3},
+	{[]string{"docker", "network"}, neverLearned},
+	{[]string{"docker", "network", "ls"}, 3}, {[]string{"docker", "network", "inspect"}, 3},
+	{[]string{"gh", "repo"}, neverLearned}, {[]string{"gh", "repo", "view"}, 3},
+	{[]string{"gh", "release"}, neverLearned},
+	{[]string{"gh", "release", "list"}, 3}, {[]string{"gh", "release", "view"}, 3},
+	{[]string{"gh", "secret"}, neverLearned}, {[]string{"gh", "secret", "list"}, 3},
 }
 
 // subcommandWord matches words that can safely be part of a prefix: no flags,
@@ -48,6 +66,9 @@ func Prefix(c Command) (string, bool) {
 		return "", false
 	}
 	depth, known := lookupDepth(c.Words)
+	if known && depth == neverLearned {
+		return "", false
+	}
 	if !known {
 		depth = 2
 	}
@@ -85,7 +106,7 @@ func prefixLen(words []string, depth int) int {
 func lookupDepth(words []string) (int, bool) {
 	best := -1
 	for i, r := range depthTable {
-		if len(words) >= len(r.words) && slices.Equal(words[:len(r.words)], r.words) {
+		if hasLeadingWords(words, r.words) {
 			if best < 0 || len(r.words) > len(depthTable[best].words) {
 				best = i
 			}

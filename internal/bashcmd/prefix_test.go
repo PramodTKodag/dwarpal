@@ -1,6 +1,41 @@
 package bashcmd
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+// TestPrefixDoesNotCoverDestructiveSibling checks that the prefix learned from a read-only
+// subcommand is neither equal to nor a word prefix of its destructive sibling, so the learned
+// "Bash(<prefix> *)" rule never allows the sibling.
+func TestPrefixDoesNotCoverDestructiveSibling(t *testing.T) {
+	tests := []struct{ readOnly, destructive string }{
+		{"git stash list", "git stash clear"},
+		{"git stash show", "git stash drop"},
+		{"docker system df", "docker system prune -af"},
+		{"docker volume ls", "docker volume rm data"},
+		{"docker image ls", "docker image prune -a"},
+		{"docker network ls", "docker network rm web"},
+		{"gh repo view", "gh repo delete acme --yes"},
+		{"gh release list", "gh release delete v1"},
+		{"gh secret list", "gh secret set TOKEN"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.readOnly, func(t *testing.T) {
+			cmds, err := Split(tt.readOnly)
+			if err != nil || len(cmds) != 1 {
+				t.Fatalf("Split(%q) = %v, %v", tt.readOnly, cmds, err)
+			}
+			prefix, ok := Prefix(cmds[0])
+			if !ok {
+				t.Fatalf("Prefix(%q) is not learnable", tt.readOnly)
+			}
+			if tt.destructive == prefix || strings.HasPrefix(tt.destructive, prefix+" ") {
+				t.Errorf("prefix %q covers %q", prefix, tt.destructive)
+			}
+		})
+	}
+}
 
 func TestPrefix(t *testing.T) {
 	tests := []struct {
@@ -109,6 +144,85 @@ func TestPrefix(t *testing.T) {
 		{"npx prettier .", "", false},
 		{"go test ./... > out.txt", "", false},
 		{"echo $(date)", "", false},
+		// the program after a runner, and words checked against the lists, fold case
+		{"uv run pytest -x", "uv run pytest", true},
+		{"uv run PYTHON x.py", "", false},
+		{"uv run Python3 x.py", "", false},
+		{"uv run BASH x", "", false},
+		{"poetry run PYTHON x.py", "", false},
+		{"poetry run Pytest", "", false},
+		{"mytool PYTHON", "", false},
+		{"npm EXEC foo", "", false},
+		{"git STASH pop", "", false},
+		// destructive subcommand groups: only the listed read-only subcommands are learned
+		{"git stash list", "git stash list", true},
+		{"git stash show -p", "git stash show", true},
+		{"git stash", "", false},
+		{"git stash pop", "", false},
+		{"git stash clear", "", false},
+		{"git stash drop", "", false},
+		{"docker system df", "docker system df", true},
+		{"docker system", "", false},
+		{"docker system prune -af", "", false},
+		{"docker volume ls", "docker volume ls", true},
+		{"docker volume inspect data", "docker volume inspect", true},
+		{"docker volume rm data", "", false},
+		{"docker volume prune", "", false},
+		{"docker image ls", "docker image ls", true},
+		{"docker image inspect alpine", "docker image inspect", true},
+		{"docker image rm alpine", "", false},
+		{"docker image prune -a", "", false},
+		{"docker network ls", "docker network ls", true},
+		{"docker network inspect bridge", "docker network inspect", true},
+		{"docker network rm web", "", false},
+		{"docker network prune", "", false},
+		{"gh repo view", "gh repo view", true},
+		{"gh repo", "", false},
+		{"gh repo delete acme --yes", "", false},
+		{"gh release list", "gh release list", true},
+		{"gh release view v1", "gh release view", true},
+		{"gh release delete v1", "", false},
+		{"gh secret list", "gh secret list", true},
+		{"gh secret set TOKEN", "", false},
+		{"gh secret delete TOKEN", "", false},
+		{"npm run-script test", "npm run-script test", true},
+		{"npm run-script", "", false},
+		{"npm rum test", "npm rum test", true},
+		{"npm urn test", "npm urn test", true},
+		{"yarn workspace web build", "", false},
+		{"yarn workspaces foreach run build", "", false},
+		{"yarn workspaces list", "", false},
+		// commands that print file content are never learned
+		{"cat README.md", "", false},
+		{"cat notes", "", false},
+		{"head -n 5 notes", "", false},
+		{"head notes", "", false},
+		{"tail -f log", "", false},
+		{"tail log", "", false},
+		{"grep -r foo .", "", false},
+		{"grep foo notes", "", false},
+		{"egrep foo notes", "", false},
+		{"fgrep foo notes", "", false},
+		{"zgrep foo notes", "", false},
+		{"diff a b", "", false},
+		{"file notes", "", false},
+		{"ag foo", "", false},
+		{"less notes", "", false},
+		{"more notes", "", false},
+		{"xxd notes", "", false},
+		{"hexdump notes", "", false},
+		{"strings notes", "", false},
+		{"od notes", "", false},
+		{"tac notes", "", false},
+		{"nl notes", "", false},
+		{"cut notes", "", false},
+		{"zcat notes", "", false},
+		{"bat notes", "", false},
+		{"uv run cat notes", "", false},
+		{"mytool cat", "", false},
+		{"echo hi", "echo", true},
+		{"wc -l notes", "wc", true},
+		{"stat notes", "stat", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.src, func(t *testing.T) {

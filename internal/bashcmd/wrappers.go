@@ -87,6 +87,7 @@ var runners = [][]string{
 	{"yarn", "create"}, {"yarn", "node"}, {"pnpm", "create"}, {"bun", "exec"}, {"bun", "create"},
 	{"uv", "tool", "run"}, {"docker", "container", "run"}, {"docker", "container", "exec"},
 	{"gh", "extension"}, {"gh", "ext"}, {"gh", "alias"},
+	{"yarn", "workspace"}, {"yarn", "workspaces"}, // run any yarn command or script in a workspace
 	{"git", "submodule"}, {"git", "bisect"}, {"git", "filter-branch"},
 	{"git", "difftool"}, {"git", "mergetool"},
 }
@@ -98,8 +99,8 @@ var scriptRunners = [][]string{{"uv", "run"}, {"poetry", "run"}}
 var execVerbs = []string{"run", "exec", "x", "dlx", "shell", "eval", "foreach"}
 
 // neverGeneralize lists commands whose options can write files, run programs or change the
-// system, so no prefix rule is learned for them (find -exec, sort -o, rg --pre, date -s, ...) and
-// whose operands are not subcommands (rm build -rf ~).
+// system, so no prefix rule is learned for them (find -exec, sort -o, rg --pre, date -s, ...),
+// whose operands are not subcommands (rm build -rf ~), or that print any file's content.
 var neverGeneralize = []string{
 	"find", "sort", "rg", "uniq", "tree", "date",
 	"rm", "rmdir", "mv", "cp", "ln", "dd", "shred", "truncate", "tee", "chmod", "chown",
@@ -109,18 +110,21 @@ var neverGeneralize = []string{
 	// run another program as an argument
 	"su", "pkexec", "setsid", "flock", "watch", "strace", "chroot", "nsenter", "unshare",
 	"parallel", "systemd-run", "bundle", "pipx", "nix", "mise", "dotnet", "swift",
+	// print the content of any file, secrets included (cat .env, grep -r token ~)
+	"cat", "head", "tail", "grep", "egrep", "fgrep", "zgrep", "diff", "file", "ag", "less", "more",
+	"xxd", "hexdump", "strings", "od", "tac", "nl", "cut", "zcat", "bat",
 }
 
 var findActions = []string{"-exec", "-execdir", "-ok", "-okdir", "-delete"}
 
+// isRunner reports whether words run another program. The runner words match without case:
+// a case-insensitive file system (the macOS default) resolves "PYTHON" to python.
 func isRunner(words []string) bool {
 	if len(words) == 0 {
 		return false
 	}
-	for _, r := range runners {
-		if len(words) >= len(r) && slices.Equal(words[:len(r)], r) {
-			return true
-		}
+	if slices.ContainsFunc(runners, func(r []string) bool { return hasLeadingWords(words, r) }) {
+		return true
 	}
 	if runsProgramArgument(words) {
 		return true
@@ -136,19 +140,36 @@ func isRunner(words []string) bool {
 }
 
 // runsProgramArgument reports whether words is "uv run <program>" or "poetry run <program>"
-// where the program is a shell, interpreter, runner or never-generalized tool.
+// where the program is a shell, interpreter, runner or never-generalized tool, or has an
+// uppercase letter, which a case-insensitive file system may resolve to any of those.
 func runsProgramArgument(words []string) bool {
 	for _, r := range scriptRunners {
-		if len(words) > len(r) && slices.Equal(words[:len(r)], r) {
+		if len(words) > len(r) && hasLeadingWords(words, r) {
 			rest := words[len(r):]
-			return isRunner(rest) || slices.Contains(neverGeneralize, rest[0])
+			program := strings.ToLower(rest[0])
+			return program != rest[0] || isRunner(rest) || slices.Contains(neverGeneralize, program)
 		}
 	}
 	return false
 }
 
+// hasLeadingWords reports whether words starts with lead, ignoring case.
+func hasLeadingWords(words, lead []string) bool {
+	if len(words) < len(lead) {
+		return false
+	}
+	for i, w := range lead {
+		if !strings.EqualFold(words[i], w) {
+			return false
+		}
+	}
+	return true
+}
+
 // isProgramName reports whether w names a program the package already treats specially.
+// It matches without case, like isRunner.
 func isProgramName(w string) bool {
+	w = strings.ToLower(w)
 	if slices.Contains(neverGeneralize, w) || slices.Contains(execVerbs, w) {
 		return true
 	}
