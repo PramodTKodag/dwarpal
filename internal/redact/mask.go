@@ -116,14 +116,15 @@ var userFlag = regexp.MustCompile(
 	`(?i)((?:^|\s)(?:(?:--user|--proxy-user)(?:=|\s+)|-[A-Za-z]*u\s*))(` + shellValue + `)`)
 
 // loginTools are the tools whose "login" subcommand takes the password as -p.
-const loginTools = `docker|podman|buildah|nerdctl|skopeo|crane|oc|helm|cf|az`
+const loginTools = `docker|podman|buildah|nerdctl|skopeo|crane|oras|cosign|regctl|oc|helm|cf|az`
 
 // passwordArg matches passwords given as command arguments: "mysql -pSECRET", "sshpass -p SECRET",
-// "docker login -u name -p SECRET". "login" counts only as the subcommand of a login tool, after
-// optional global flags, so "find . -name '*login*' -perm 644" and "gcc login.c -pthread" stay readable.
+// "docker login -u name -p SECRET". "login" counts only after a login tool in the same command
+// segment (global flags and subcommands such as "az acr" may sit between), so
+// "find . -name '*login*' -perm 644" and "gcc login.c -pthread" stay readable.
 var passwordArg = regexp.MustCompile(
 	`(\b(?:mysql\w*|mariadb\w*)\b[^\n;|&]*?\s-p|\bsshpass\b[^\n;|&]*?\s-p\s*|` +
-		`\b(?:` + loginTools + `)(?:\s+(?:registry|-[^\s;|&]*))*\s+login\b[^\n;|&]*?\s-p(?:=|\s*))(` + shellValue + `)`)
+		`\b(?:` + loginTools + `)\b[^\n;|&]*?\slogin\b[^\n;|&]*?\s-p(?:=|\s*))(` + shellValue + `)`)
 
 // urlCredentials matches user:password@ inside URLs. The password may hold "@" and ":".
 var urlCredentials = regexp.MustCompile(`(://)[^/\s:@]*:[^/\s]*@`)
