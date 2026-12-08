@@ -25,6 +25,10 @@ const (
 	canarySession   = "canary session text 77aa"
 	canaryExtraAttr = "CANARY_UNLISTED_ATTRIBUTE_88c1"
 	wrongToken      = "dwp_wrong-token-canary-5d2f"
+	// canaryRepoCredential sits in the userinfo of a repository URL attribute. It matches no token
+	// pattern, so only the credential stripping in toolcall keeps it out of the stored repo key.
+	canaryRepoCredential = "canary-repo-credential-9c4e"
+	credentialedRepoID   = "toolu_credentialed_repo"
 )
 
 func canaryAttr(k, v string) map[string]any {
@@ -65,6 +69,13 @@ func canaryPayload(t *testing.T) []byte {
 			map[string]any{"timeUnixNano": "1796202000000000000", "attributes": []map[string]any{
 				canaryAttr("event.name", "user_prompt"), canaryAttr("prompt", canaryContent), canaryAttr("user.email", canaryEmail),
 			}},
+		}}},
+	}, map[string]any{
+		"resource": map[string]any{"attributes": []any{
+			canaryAttr("vcs.repository.url.full", "https://x-access-token:"+canaryRepoCredential+"@github.com/acme/frontend"),
+		}},
+		"scopeLogs": []any{map[string]any{"logRecords": []any{
+			record(credentialedRepoID, "Read", "sess-canary"),
 		}}},
 	}}}
 	b, err := json.Marshal(payload)
@@ -168,8 +179,19 @@ func TestPrivacyCanariesNeverPersistOrLeak(t *testing.T) {
 			responses.WriteString(k + ": " + strings.Join(v, ",") + "\n")
 		}
 	}
-	if got := len(f.calls(t)); got != 6 {
-		t.Fatalf("stored %d calls, want 6", got)
+	calls := f.calls(t)
+	if len(calls) != 7 {
+		t.Fatalf("stored %d calls, want 7", len(calls))
+	}
+	// The credentialed repository URL must still resolve to a repo key, without its credential.
+	var credentialedRepo string
+	for _, c := range calls {
+		if c.ToolUseID == credentialedRepoID {
+			credentialedRepo = c.Repo
+		}
+	}
+	if credentialedRepo != "github.com/acme/frontend" {
+		t.Errorf("credentialed repository url stored as repo %q, want github.com/acme/frontend", credentialedRepo)
 	}
 
 	// Scan while the write-ahead log still holds recent writes, then again after Close has
@@ -189,7 +211,7 @@ func TestPrivacyCanariesNeverPersistOrLeak(t *testing.T) {
 		"logs":                            f.logs.Bytes(),
 		"responses":                       responses.Bytes(),
 	}
-	secrets := []string{canarySecret, canaryEmail, canaryContent, canaryURLPath, canarySession, canaryExtraAttr, testToken, wrongToken}
+	secrets := []string{canarySecret, canaryEmail, canaryContent, canaryURLPath, canarySession, canaryExtraAttr, canaryRepoCredential, testToken, wrongToken}
 	for sink, data := range sinks {
 		if len(data) == 0 {
 			t.Errorf("%s are empty; the scan reads nothing", sink)
