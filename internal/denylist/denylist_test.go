@@ -2,6 +2,7 @@ package denylist
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -189,7 +190,10 @@ func TestEffective(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Effective error = %v", err)
 	}
-	if want := len(Builtin()) - 1 + 1; len(got) != want {
+	// All builtin entries, minus the one disabled, plus the one new extra; the duplicate extra
+	// Bash(sudo *) collapses into its builtin twin.
+	const disabledCount, newExtraCount = 1, 1
+	if want := len(Builtin()) - disabledCount + newExtraCount; len(got) != want {
 		t.Fatalf("Effective returned %d entries, want %d", len(got), want)
 	}
 	for _, e := range got {
@@ -239,5 +243,103 @@ func TestEffectiveErrors(t *testing.T) {
 				t.Errorf("Effective error = %v, want ErrInvalid", err)
 			}
 		})
+	}
+}
+
+// TestErrorsHideRuleText checks that no error carries rule text: a Bash rule can embed
+// paths or tokens.
+func TestErrorsHideRuleText(t *testing.T) {
+	const secret = "sentinel-secret-token"
+	var errs []error
+	for name, data := range map[string]string{
+		"entry without reason": "- rule: \"Bash(echo " + secret + " *)\"\n",
+		"blank reason":         "- rule: \"Bash(echo " + secret + " *)\"\n  reason: \" \"\n",
+		"unparseable rule":     "- rule: \"Bash(echo " + secret + "\"\n  reason: r\n",
+		"bad tool name":        "- rule: \"9" + secret + "(x)\"\n  reason: r\n",
+	} {
+		_, err := Parse([]byte(data))
+		if !errors.Is(err, ErrInvalid) {
+			t.Fatalf("Parse %s: error = %v, want ErrInvalid", name, err)
+		}
+		errs = append(errs, err)
+	}
+	for name, disabled := range map[string]map[string]string{
+		"not builtin":  {"Bash(echo " + secret + " *)": "reason"},
+		"unparseable":  {"Bash(echo " + secret: "reason"},
+		"bad tool":     {"9" + secret + "(x)": "reason"},
+		"blank reason": {"Bash(sudo *)": " "},
+	} {
+		_, err := Effective(nil, disabled)
+		if !errors.Is(err, ErrInvalid) {
+			t.Fatalf("Effective %s: error = %v, want ErrInvalid", name, err)
+		}
+		errs = append(errs, err)
+	}
+	for _, err := range errs {
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("error %q carries rule text", err)
+		}
+		if strings.Contains(err.Error(), "Bash(") {
+			t.Errorf("error %q carries a rule", err)
+		}
+	}
+}
+
+func TestBuiltinReturnsIndependentSlice(t *testing.T) {
+	first := Builtin()
+	want := first[0]
+	first[0] = Entry{Reason: "mutated"}
+	if got := Builtin()[0]; got != want {
+		t.Errorf("Builtin()[0] = %+v after mutating an earlier result, want %+v", got, want)
+	}
+}
+
+func TestEffectiveCollapsesDuplicateExtras(t *testing.T) {
+	extra, err := Parse([]byte("- rule: \"Bash(git push *)\"\n  reason: first\n- rule: \"Bash(git push *)\"\n  reason: second\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Effective(extra, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(Builtin())+1 {
+		t.Fatalf("Effective returned %d entries, want %d", len(got), len(Builtin())+1)
+	}
+	if last := got[len(got)-1]; last.Reason != "first" {
+		t.Errorf("last entry reason = %q, want the first occurrence", last.Reason)
+	}
+}
+
+func TestEffectiveOrderIsBuiltinThenExtras(t *testing.T) {
+	extra, err := Parse([]byte("- rule: \"Bash(zzz *)\"\n  reason: r\n- rule: \"Bash(aaa *)\"\n  reason: r\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disabled := map[string]string{"Bash(sudo *)": "r", "Bash(rm -rf /)": "r"}
+	first, err := Effective(extra, disabled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := Effective(extra, disabled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(first, second) {
+		t.Error("Effective is not deterministic")
+	}
+	builtin := Builtin()
+	n := len(first) - len(extra)
+	var wantBuiltin []Entry
+	for _, e := range builtin {
+		if _, off := disabled[e.Rule.String()]; !off {
+			wantBuiltin = append(wantBuiltin, e)
+		}
+	}
+	if !slices.Equal(first[:n], wantBuiltin) {
+		t.Error("builtin entries are not first, in file order")
+	}
+	if !slices.Equal(first[n:], extra) {
+		t.Error("extra entries are not last, in the order given")
 	}
 }

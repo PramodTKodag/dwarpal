@@ -10,9 +10,11 @@
 #   - Wrappers and quoting: sudo/env/exec/bash -c are not stripped before a deny rule is checked,
 #     and a quoted or escaped head (\rm) escapes it.
 #   - Pipe into a shell via process substitution or command substitution: bash <(curl ...),
-#     sh -c "$(curl ...)". Pipes into other interpreters (python, perl) are not covered.
-#   - SQL keywords in mixed case (Drop, TruNcate), SQL read from a file (psql -f), and other
-#     database CLIs (sqlite3, mongosh, redis-cli flushall).
+#     sh -c "$(curl ...)". Pipes into other interpreters (python, perl) are not covered, nor are
+#     shells with an option or a path: | sh -, | bash -x, | /bin/bash.
+#   - SQL keywords in mixed case (Drop, TruNcate), SQL read from a file (psql -f), SQL fed on
+#     stdin (echo "DROP TABLE x" | psql app, psql <<EOF, mysql < drop.sql), and other database
+#     CLIs (sqlite3, mongosh, redis-cli flushall).
 #   - Global options placed before a cloud subcommand (aws --profile p configure get ...), and
 #     other credential reads (aws ssm get-parameter --with-decryption, az keyvault secret show).
 - rule: "Bash(sudo *)"
@@ -63,6 +65,8 @@
   reason: Stored credentials.
 
 # Pipe into a shell (curl | sh). A pipeline is split into simple commands before matching, so the denied command is the shell that receives the download.
+# Bash(sh), Bash(bash) and Bash(zsh) deny any argument-less shell, including "echo hi | sh".
+# Owner policy decision; "sh build.sh" still passes.
 - rule: "Bash(sh)"
   reason: Runs a script piped in from a download.
 - rule: "Bash(bash)"

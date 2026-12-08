@@ -70,7 +70,7 @@ func Parse(data []byte) ([]Entry, error) {
 		}
 		reason := strings.TrimSpace(e.Reason)
 		if reason == "" {
-			return nil, fmt.Errorf("parse deny list: entry %d (%s): reason is required: %w", i, r, ErrInvalid)
+			return nil, fmt.Errorf("parse deny list: entry %d: reason is required: %w", i, ErrInvalid)
 		}
 		entries = append(entries, Entry{Rule: r, Reason: reason})
 	}
@@ -79,7 +79,8 @@ func Parse(data []byte) ([]Entry, error) {
 
 // Effective returns the builtin list minus disabled entries, plus extra. disabled maps
 // a builtin rule string to the reason for switching it off; the reason is required and
-// the rule must exist in the builtin list. Duplicates of earlier entries are dropped.
+// the rule must exist in the builtin list. Errors name a disable entry by its position in
+// sorted key order, never by rule text. Duplicates of earlier entries are dropped.
 // Disabling a builtin entry does not drop an extra entry for the same rule.
 func Effective(extra []Entry, disabled map[string]string) ([]Entry, error) {
 	builtin := Builtin()
@@ -103,16 +104,16 @@ func Effective(extra []Entry, disabled map[string]string) ([]Entry, error) {
 // sorted order so the reported error is stable.
 func disabledRules(builtin []Entry, disabled map[string]string) (map[rules.Rule]bool, error) {
 	off := make(map[rules.Rule]bool, len(disabled))
-	for _, text := range slices.Sorted(maps.Keys(disabled)) {
+	for i, text := range slices.Sorted(maps.Keys(disabled)) {
 		r, err := rules.Parse(text)
 		if err != nil {
-			return nil, fmt.Errorf("deny list disable: %w: %w", ErrInvalid, err)
+			return nil, fmt.Errorf("deny list disable entry %d: %w: %w", i, ErrInvalid, err)
 		}
 		if strings.TrimSpace(disabled[text]) == "" {
-			return nil, fmt.Errorf("deny list disable %s: reason is required: %w", r, ErrInvalid)
+			return nil, fmt.Errorf("deny list disable entry %d: reason is required: %w", i, ErrInvalid)
 		}
 		if !containsRule(builtin, r) {
-			return nil, fmt.Errorf("deny list disable %s: not a builtin rule: %w", r, ErrInvalid)
+			return nil, fmt.Errorf("deny list disable entry %d: not a builtin rule: %w", i, ErrInvalid)
 		}
 		off[r] = true
 	}
