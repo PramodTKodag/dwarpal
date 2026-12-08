@@ -64,7 +64,8 @@ func Suggest(ctx context.Context, st *store.Store, cfg config.Config, opts Optio
 func effectiveDenyList(cfg config.DenyList) ([]denylist.Entry, error) {
 	var extra []denylist.Entry
 	if cfg.ExtraFile != "" {
-		data, err := os.ReadFile(cfg.ExtraFile) //nolint:gosec // G304: the operator chooses deny_list.extra_file
+		// The operator chooses deny_list.extra_file.
+		data, err := os.ReadFile(cfg.ExtraFile)
 		if err != nil {
 			return nil, fmt.Errorf("deny list extra file: %w", err)
 		}
