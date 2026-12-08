@@ -1,0 +1,418 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/PramodTKodag/dwarpal/internal/toolcall"
+)
+
+var t0 = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+
+func collect(t *testing.T, st *Store, since time.Time) []toolcall.Call {
+	t.Helper()
+	var got []toolcall.Call
+	for c, err := range st.CallsSince(context.Background(), since) {
+		if err != nil {
+			t.Fatalf("CallsSince: %v", err)
+		}
+		got = append(got, c)
+	}
+	return got
+}
+
+func TestUpsertCallsMergesHalves(t *testing.T) {
+	st, _ := openTestStore(t)
+	ctx := context.Background()
+	decision := toolcall.Call{
+		ToolUseID:      "toolu_1",
+		OccurredAt:     t0,
+		UserKey:        "ab12",
+		SessionID:      "s1",
+		Repo:           "github.com/acme/frontend",
+		ToolName:       "Bash",
+		Command:        "npm test",
+		Decision:       toolcall.DecisionAccept,
+		DecisionSource: toolcall.SourceUserTemporary,
+		PermissionMode: "default",
+	}
+	result := toolcall.Call{
+		ToolUseID:      "toolu_1",
+		OccurredAt:     t0.Add(2 * time.Second),
+		ToolName:       "Bash",
+		Command:        "npm test",
+		Decision:       toolcall.DecisionAccept,
+		DecisionSource: toolcall.SourceUserTemporary,
+	}
+	if err := st.UpsertCalls(ctx, []toolcall.Call{decision}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertCalls(ctx, []toolcall.Call{result}); err != nil {
+		t.Fatal(err)
+	}
+	got := collect(t, st, time.Time{})
+	if diff := cmp.Diff([]toolcall.Call{decision}, got); diff != "" {
+		t.Fatalf("merged call mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestUpsertCallsResultFirstThenDecision(t *testing.T) {
+	st, _ := openTestStore(t)
+	ctx := context.Background()
+	result := toolcall.Call{ToolUseID: "toolu_2", OccurredAt: t0.Add(time.Second), ToolName: "Read",
+		FilePath: "/home/riya/src/frontend/src/app.ts", RepoPath: "src/app.ts"}
+	decision := toolcall.Call{ToolUseID: "toolu_2", OccurredAt: t0, ToolName: "Read",
+		Decision: toolcall.DecisionAccept, DecisionSource: toolcall.SourceConfig}
+	if err := st.UpsertCalls(ctx, []toolcall.Call{result}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertCalls(ctx, []toolcall.Call{decision}); err != nil {
+		t.Fatal(err)
+	}
+	want := []toolcall.Call{{ToolUseID: "toolu_2", OccurredAt: t0, ToolName: "Read",
+		FilePath: "/home/riya/src/frontend/src/app.ts", RepoPath: "src/app.ts",
+		Decision: toolcall.DecisionAccept, DecisionSource: toolcall.SourceConfig}}
+	if diff := cmp.Diff(want, collect(t, st, time.Time{})); diff != "" {
+		t.Fatalf("merged call mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestCallsSinceOrdersAndFilters(t *testing.T) {
+	st, _ := openTestStore(t)
+	calls := []toolcall.Call{
+		{ToolUseID: "c", OccurredAt: t0.Add(time.Hour), ToolName: "Bash"},
+		{ToolUseID: "b", OccurredAt: t0, ToolName: "Bash"},
+		{ToolUseID: "a", OccurredAt: t0, ToolName: "Bash"},
+		{ToolUseID: "old", OccurredAt: t0.Add(-time.Hour), ToolName: "Bash"},
+	}
+	if err := st.UpsertCalls(context.Background(), calls); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, c := range collect(t, st, t0) {
+		ids = append(ids, c.ToolUseID)
+	}
+	if diff := cmp.Diff([]string{"a", "b", "c"}, ids); diff != "" {
+		t.Fatalf("order mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestCallsSinceStopsEarly(t *testing.T) {
+	st, _ := openTestStore(t)
+	var calls []toolcall.Call
+	for i := range 5 {
+		calls = append(calls, toolcall.Call{ToolUseID: fmt.Sprintf("t%d", i), OccurredAt: t0})
+	}
+	if err := st.UpsertCalls(context.Background(), calls); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, err := range st.CallsSince(context.Background(), t0) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		n++
+		if n == 2 {
+			break
+		}
+	}
+	if n != 2 {
+		t.Fatalf("iterated %d, want 2", n)
+	}
+}
+
+func TestDeleteCallsBefore(t *testing.T) {
+	st, _ := openTestStore(t)
+	calls := []toolcall.Call{
+		{ToolUseID: "old1", OccurredAt: t0.Add(-48 * time.Hour)},
+		{ToolUseID: "old2", OccurredAt: t0.Add(-time.Nanosecond)},
+		{ToolUseID: "edge", OccurredAt: t0},
+		{ToolUseID: "new", OccurredAt: t0.Add(time.Hour)},
+	}
+	if err := st.UpsertCalls(context.Background(), calls); err != nil {
+		t.Fatal(err)
+	}
+	n, err := st.DeleteCallsBefore(context.Background(), t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("deleted %d, want 2", n)
+	}
+	if got := len(collect(t, st, time.Time{})); got != 2 {
+		t.Fatalf("remaining %d, want 2", got)
+	}
+}
+
+func TestUpsertCallsEmptyIsNoop(t *testing.T) {
+	st, _ := openTestStore(t)
+	if err := st.UpsertCalls(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUpsertCallsRejectsMissingToolUseID(t *testing.T) {
+	st, _ := openTestStore(t)
+	batch := []toolcall.Call{
+		{ToolUseID: "ok", OccurredAt: t0},
+		{OccurredAt: t0, ToolName: "Bash"},
+	}
+	err := st.UpsertCalls(context.Background(), batch)
+	if !errors.Is(err, ErrMissingToolUseID) {
+		t.Fatalf("err = %v, want ErrMissingToolUseID", err)
+	}
+	if got := collect(t, st, time.Time{}); len(got) != 0 {
+		t.Fatalf("a rejected batch stored %d calls, want 0", len(got))
+	}
+}
+
+func TestUpsertCallsRejectsTimeOutOfRange(t *testing.T) {
+	st, _ := openTestStore(t)
+	for name, at := range map[string]time.Time{
+		"year 3000": time.Date(3000, 1, 1, 0, 0, 0, 0, time.UTC),
+		"year 1000": time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC),
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := st.UpsertCalls(context.Background(), []toolcall.Call{{ToolUseID: "x", OccurredAt: at}})
+			if !errors.Is(err, ErrTimeOutOfRange) {
+				t.Fatalf("err = %v, want ErrTimeOutOfRange", err)
+			}
+		})
+	}
+}
+
+func TestQueryTimesOutOfRangeAreRejected(t *testing.T) {
+	st, _ := openTestStore(t)
+	far := time.Date(3000, 1, 1, 0, 0, 0, 0, time.UTC)
+	var errs []error
+	for _, err := range st.CallsSince(context.Background(), far) {
+		errs = append(errs, err)
+	}
+	if len(errs) != 1 || !errors.Is(errs[0], ErrTimeOutOfRange) {
+		t.Fatalf("CallsSince errors = %v, want one ErrTimeOutOfRange", errs)
+	}
+	if _, err := st.DeleteCallsBefore(context.Background(), far); !errors.Is(err, ErrTimeOutOfRange) {
+		t.Fatalf("DeleteCallsBefore err = %v, want ErrTimeOutOfRange", err)
+	}
+}
+
+func TestUpsertCallsKeepsEarliestTimeInEitherOrder(t *testing.T) {
+	tests := []struct {
+		name         string
+		first, later time.Time
+		want         time.Time
+	}{
+		{"later arrives with earlier time", t0.Add(time.Second), t0, t0},
+		{"later arrives with later time", t0, t0.Add(time.Second), t0},
+		{"first has unknown time", time.Time{}, t0, t0},
+		{"later has unknown time", t0, time.Time{}, t0},
+		{"both unknown", time.Time{}, time.Time{}, time.Time{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, _ := openTestStore(t)
+			ctx := context.Background()
+			for _, at := range []time.Time{tt.first, tt.later} {
+				if err := st.UpsertCalls(ctx, []toolcall.Call{{ToolUseID: "u", OccurredAt: at}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := collect(t, st, time.Time{})
+			if len(got) != 1 || !got[0].OccurredAt.Equal(tt.want) {
+				t.Fatalf("got %+v, want one call at %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestUpsertCallsEmptyFieldKeepsAndNonEmptyOverwrites(t *testing.T) {
+	st, _ := openTestStore(t)
+	ctx := context.Background()
+	full := toolcall.Call{ToolUseID: "u", OccurredAt: t0, UserKey: "k1", SessionID: "s1",
+		Repo: "github.com/acme/a", ToolName: "Bash", Command: "ls", FilePath: "/a", RepoPath: "a",
+		URLDomain: "example.com", Decision: toolcall.DecisionReject, DecisionSource: toolcall.SourceUserReject,
+		PermissionMode: "default"}
+	update := toolcall.Call{ToolUseID: "u", ToolName: "Read", Command: "", Decision: toolcall.DecisionAccept,
+		DecisionSource: toolcall.SourceConfig}
+	for _, c := range []toolcall.Call{full, update} {
+		if err := st.UpsertCalls(ctx, []toolcall.Call{c}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := full
+	want.ToolName = "Read"
+	want.Decision = toolcall.DecisionAccept
+	want.DecisionSource = toolcall.SourceConfig
+	if diff := cmp.Diff([]toolcall.Call{want}, collect(t, st, time.Time{})); diff != "" {
+		t.Fatalf("merge mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestUpsertCallsMergesDuplicatesInsideOneBatch(t *testing.T) {
+	st, _ := openTestStore(t)
+	batch := []toolcall.Call{
+		{ToolUseID: "u", OccurredAt: t0.Add(time.Second), ToolName: "Bash", Command: "ls"},
+		{ToolUseID: "u", OccurredAt: t0, Decision: toolcall.DecisionAccept, DecisionSource: toolcall.SourceConfig},
+	}
+	if err := st.UpsertCalls(context.Background(), batch); err != nil {
+		t.Fatal(err)
+	}
+	want := []toolcall.Call{{ToolUseID: "u", OccurredAt: t0, ToolName: "Bash", Command: "ls",
+		Decision: toolcall.DecisionAccept, DecisionSource: toolcall.SourceConfig}}
+	if diff := cmp.Diff(want, collect(t, st, time.Time{})); diff != "" {
+		t.Fatalf("merge mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// SQL must be parameterized: hostile values are stored verbatim and change nothing else.
+func TestUpsertCallsStoresHostileValuesVerbatim(t *testing.T) {
+	st, _ := openTestStore(t)
+	hostile := `x'); DROP TABLE tool_calls; --`
+	call := toolcall.Call{ToolUseID: hostile, OccurredAt: t0, Command: hostile, FilePath: "' OR 1=1 --"}
+	if err := st.UpsertCalls(context.Background(), []toolcall.Call{call}); err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff([]toolcall.Call{call}, collect(t, st, time.Time{})); diff != "" {
+		t.Fatalf("round trip mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestUpsertCallsLargeBatchIsOneTransaction(t *testing.T) {
+	st, _ := openTestStore(t)
+	const n = 20000
+	calls := make([]toolcall.Call, n)
+	for i := range calls {
+		calls[i] = toolcall.Call{ToolUseID: fmt.Sprintf("t%06d", i), OccurredAt: t0.Add(time.Duration(i)), ToolName: "Bash"}
+	}
+	if err := st.UpsertCalls(context.Background(), calls); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(collect(t, st, time.Time{})); got != n {
+		t.Fatalf("stored %d calls, want %d", got, n)
+	}
+}
+
+func TestUpsertCallsRollsBackWholeBatchOnError(t *testing.T) {
+	st, _ := openTestStore(t)
+	ctx := context.Background()
+	// A trigger makes the database itself fail on one row, after earlier rows were written.
+	if _, err := st.events.ExecContext(ctx, `CREATE TRIGGER fail_on_boom BEFORE INSERT ON tool_calls
+		WHEN new.tool_use_id = 'boom' BEGIN SELECT RAISE(ABORT, 'boom'); END`); err != nil {
+		t.Fatal(err)
+	}
+	batch := []toolcall.Call{
+		{ToolUseID: "first", OccurredAt: t0},
+		{ToolUseID: "boom", OccurredAt: t0},
+	}
+	if err := st.UpsertCalls(ctx, batch); err == nil {
+		t.Fatal("UpsertCalls succeeded, want error")
+	}
+	if got := collect(t, st, time.Time{}); len(got) != 0 {
+		t.Fatalf("failed batch left %d calls, want 0 (rolled back)", len(got))
+	}
+	// The store must still be writable: no transaction or lock was left open.
+	if err := st.UpsertCalls(ctx, []toolcall.Call{{ToolUseID: "after", OccurredAt: t0}}); err != nil {
+		t.Fatalf("write after rollback: %v", err)
+	}
+}
+
+func TestCallsSinceBreakReleasesConnection(t *testing.T) {
+	st, _ := openTestStore(t)
+	var calls []toolcall.Call
+	for i := range 5 {
+		calls = append(calls, toolcall.Call{ToolUseID: fmt.Sprintf("t%d", i), OccurredAt: t0})
+	}
+	if err := st.UpsertCalls(context.Background(), calls); err != nil {
+		t.Fatal(err)
+	}
+	for _, err := range st.CallsSince(context.Background(), t0) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		break
+	}
+	if inUse := st.events.Stats().InUse; inUse != 0 {
+		t.Fatalf("%d connections still in use after break, want 0 (leaked cursor)", inUse)
+	}
+}
+
+func TestCallsSinceAllowsWritesWhileIterating(t *testing.T) {
+	st, _ := openTestStore(t)
+	ctx := context.Background()
+	if err := st.UpsertCalls(ctx, []toolcall.Call{{ToolUseID: "a", OccurredAt: t0}, {ToolUseID: "b", OccurredAt: t0}}); err != nil {
+		t.Fatal(err)
+	}
+	for c, err := range st.CallsSince(ctx, t0) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.UpsertCalls(ctx, []toolcall.Call{{ToolUseID: c.ToolUseID, Decision: toolcall.DecisionAccept}}); err != nil {
+			t.Fatalf("write while iterating: %v", err)
+		}
+	}
+}
+
+func TestCallsSinceYieldsOneErrorThenStops(t *testing.T) {
+	st, _ := openTestStore(t)
+	if err := st.UpsertCalls(context.Background(), []toolcall.Call{{ToolUseID: "a", OccurredAt: t0}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var errs, calls int
+	for c, err := range st.CallsSince(ctx, time.Time{}) {
+		if err != nil {
+			errs++
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v, want context.Canceled", err)
+			}
+			if c != (toolcall.Call{}) {
+				t.Fatalf("error pair carried a call: %+v", c)
+			}
+			continue
+		}
+		calls++
+	}
+	if errs != 1 || calls != 0 {
+		t.Fatalf("got %d errors and %d calls, want 1 error and 0 calls", errs, calls)
+	}
+}
+
+func TestCallsSinceZeroIncludesUnknownTimeButSinceExcludesIt(t *testing.T) {
+	st, _ := openTestStore(t)
+	if err := st.UpsertCalls(context.Background(), []toolcall.Call{{ToolUseID: "unknown"}, {ToolUseID: "known", OccurredAt: t0}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(collect(t, st, time.Time{})); got != 2 {
+		t.Fatalf("zero since returned %d calls, want 2", got)
+	}
+	if got := collect(t, st, t0); len(got) != 1 || got[0].ToolUseID != "known" {
+		t.Fatalf("non-zero since returned %+v, want only the known-time call", got)
+	}
+}
+
+func TestDeleteCallsBeforeBoundaries(t *testing.T) {
+	st, _ := openTestStore(t)
+	ctx := context.Background()
+	if err := st.UpsertCalls(ctx, []toolcall.Call{{ToolUseID: "unknown"}, {ToolUseID: "known", OccurredAt: t0}}); err != nil {
+		t.Fatal(err)
+	}
+	// A zero cutoff means "no cutoff": nothing is deleted.
+	if n, err := st.DeleteCallsBefore(ctx, time.Time{}); err != nil || n != 0 {
+		t.Fatalf("zero cutoff deleted %d (err %v), want 0", n, err)
+	}
+	// Unknown-time calls can never be selected by CallsSince(non-zero), so any real cutoff
+	// removes them; otherwise retention could never delete them.
+	n, err := st.DeleteCallsBefore(ctx, t0)
+	if err != nil || n != 1 {
+		t.Fatalf("deleted %d (err %v), want 1 (the unknown-time call)", n, err)
+	}
+	if got := collect(t, st, time.Time{}); len(got) != 1 || got[0].ToolUseID != "known" {
+		t.Fatalf("remaining %+v, want only the known call (the boundary call is kept)", got)
+	}
+}
