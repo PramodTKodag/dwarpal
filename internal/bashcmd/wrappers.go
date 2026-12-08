@@ -8,11 +8,16 @@ import (
 // wrapperEnd returns the index of the first word after any leading wrappers
 // (timeout, time, nice, nohup, stdbuf, command, builtin, noglob, bare xargs)
 // and their options, matching what Claude Code strips before matching.
-func wrapperEnd(words []string) int {
+//
+// words holds the leading literal words of a command; complete reports whether they are all
+// of its words. When a non-literal word follows, a wrapper is stripped only if its options and
+// the word after it are literal, so a wrapper whose arguments or command head depend on an
+// expansion ("timeout $T rm", "nice $N rm") stays in the command text.
+func wrapperEnd(words []string, complete bool) int {
 	i := 0
 	for i < len(words) {
 		n := wrapperLen(words[i:])
-		if n == 0 {
+		if n == 0 || (!complete && i+n >= len(words)) {
 			break
 		}
 		i += n

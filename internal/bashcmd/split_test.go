@@ -199,6 +199,31 @@ func TestSplit(t *testing.T) {
 			want: []Command{{Text: "export A=1"}, {Text: "[[ -f x ]]"}},
 		},
 		{
+			name: "literal wrappers are stripped before non-literal words",
+			src:  "timeout 5 rm -rf $HOME",
+			want: []Command{{Text: "rm -rf $HOME"}},
+		},
+		{
+			name: "stacked literal wrappers are stripped before non-literal words",
+			src:  `nice -n 5 nohup rm -rf "$D"`,
+			want: []Command{{Text: `rm -rf "$D"`}},
+		},
+		{
+			name: "wrapper with a non-literal argument is kept",
+			src:  "timeout $T rm -rf x",
+			want: []Command{{Text: "timeout $T rm -rf x"}},
+		},
+		{
+			name: "wrapper followed by a non-literal word is kept",
+			src:  "nice $N rm x",
+			want: []Command{{Text: "nice $N rm x"}},
+		},
+		{
+			name: "wrapper before a non-literal command is kept",
+			src:  "nohup $CMD",
+			want: []Command{{Text: "nohup $CMD"}},
+		},
+		{
 			name: "only a wrapper yields nothing",
 			src:  "nohup",
 			want: nil,
@@ -228,6 +253,7 @@ func FuzzSplit(f *testing.F) {
 	for _, seed := range []string{
 		"npm run test", "a && b || c; d | e |& f & g", "echo $(ls) `pwd`", "A=1 timeout 5 x",
 		"(cd a; b) > f", "if true; then ls; fi", "xargs -0 rm", "'unterminated",
+		"timeout 5 rm -rf $HOME", "nice $N rm x",
 	} {
 		f.Add(seed)
 	}

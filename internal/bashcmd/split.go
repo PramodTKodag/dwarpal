@@ -107,12 +107,9 @@ func fromCall(src string, stmt *syntax.Stmt, call *syntax.CallExpr) (Command, bo
 	}
 
 	words, literal := literalWords(call.Args)
-	start := 0
-	if literal {
-		start = wrapperEnd(words)
-		if start == len(words) {
-			return Command{}, false // only a wrapper, nothing to run
-		}
+	start := wrapperEnd(words, literal)
+	if literal && start == len(words) {
+		return Command{}, false // only a wrapper, nothing to run
 	}
 
 	parts := make([]string, 0, len(call.Args)-start)
@@ -138,20 +135,29 @@ func source(src string, n syntax.Node) string {
 	return src[start:end]
 }
 
-// literalWords returns the unquoted value of every word, or ok=false if any word
-// contains an expansion, substitution or other non-literal part.
-func literalWords(args []*syntax.Word) ([]string, bool) {
-	words := make([]string, 0, len(args))
+// literalWords returns the unquoted value of each leading literal word. It stops at the first
+// word that contains an expansion, substitution or other non-literal part; ok reports whether
+// every word was literal.
+func literalWords(args []*syntax.Word) (words []string, ok bool) {
+	words = make([]string, 0, len(args))
 	for _, w := range args {
-		var b strings.Builder
-		for _, part := range w.Parts {
-			if !appendLiteral(&b, part) {
-				return nil, false
-			}
+		lit, isLiteral := literalWord(w)
+		if !isLiteral {
+			return words, false
 		}
-		words = append(words, b.String())
+		words = append(words, lit)
 	}
 	return words, true
+}
+
+func literalWord(w *syntax.Word) (string, bool) {
+	var b strings.Builder
+	for _, part := range w.Parts {
+		if !appendLiteral(&b, part) {
+			return "", false
+		}
+	}
+	return b.String(), true
 }
 
 func appendLiteral(b *strings.Builder, part syntax.WordPart) bool {
