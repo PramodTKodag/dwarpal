@@ -1,0 +1,264 @@
+package export
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/PramodTKodag/dwarpal/internal/denylist"
+	"github.com/PramodTKodag/dwarpal/internal/rules"
+)
+
+var testDeny = []denylist.Entry{
+	{Rule: bash("rm -rf *"), Reason: "destructive", Builtin: true},
+	{Rule: rules.Rule{Tool: "Read", Specifier: "//**/.env"}, Reason: "secrets", Builtin: true},
+}
+
+var staticWarnings = []string{warnServerManaged, warnNotSecurityBoundary, warnRepoRoot}
+
+func TestCompanySettingsNewFileWithToken(t *testing.T) {
+	floor := rules.Set{Allow: []rules.Rule{bash("git status *")}}
+	got, warnings, err := CompanySettings(nil, floor, testDeny, Telemetry{
+		Endpoint:    "https://dwarpal.example.test",
+		IngestToken: "dwp_abc123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{
+  "permissions": {
+    "allow": [
+      "Bash(git status *)"
+    ],
+    "deny": [
+      "Bash(rm -rf *)",
+      "Read(//**/.env)"
+    ]
+  },
+  "env": {
+    "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+    "OTEL_LOGS_EXPORTER": "otlp",
+    "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
+    "OTEL_EXPORTER_OTLP_ENDPOINT": "https://dwarpal.example.test",
+    "OTEL_LOG_TOOL_DETAILS": "1",
+    "OTEL_METRICS_INCLUDE_REPOSITORY": "true",
+    "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer dwp_abc123"
+  }
+}
+`
+	if diff := cmp.Diff(want, string(got)); diff != "" {
+		t.Errorf("company file (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(staticWarnings, warnings); diff != "" {
+		t.Errorf("warnings (-want +got):\n%s", diff)
+	}
+}
+
+func TestCompanySettingsWithoutTokenWarns(t *testing.T) {
+	got, warnings, err := CompanySettings(nil, rules.Set{}, nil, Telemetry{Endpoint: "https://d.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), envOTLPHeaders) {
+		t.Errorf("headers written without a token:\n%s", got)
+	}
+	if !slices.Contains(warnings, warnNoIngestToken) {
+		t.Errorf("warnings %q lack the missing-token warning", warnings)
+	}
+	if !slices.Equal(warnings[len(warnings)-len(staticWarnings):], staticWarnings) {
+		t.Errorf("static warnings are not last: %q", warnings)
+	}
+}
+
+func TestCompanySettingsKeepsExistingHeaderWithoutToken(t *testing.T) {
+	existing := []byte(`{"env":{"OTEL_EXPORTER_OTLP_HEADERS":"Authorization=Bearer dwp_old"}}`)
+	got, warnings, err := CompanySettings(existing, rules.Set{}, nil, Telemetry{Endpoint: "https://d.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), `"OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer dwp_old"`) {
+		t.Errorf("existing header dropped:\n%s", got)
+	}
+	if slices.Contains(warnings, warnNoIngestToken) {
+		t.Errorf("missing-token warning despite an existing header")
+	}
+}
+
+func TestCompanySettingsMergesIntoExisting(t *testing.T) {
+	existing := []byte(`{
+  "allowManagedPermissionRulesOnly": true,
+  "permissions": {"deny": ["WebFetch"], "allow": ["Bash(make *)"]},
+  "env": {"HTTPS_PROXY": "http://proxy:3128", "OTEL_EXPORTER_OTLP_ENDPOINT": "https://old.example.test"},
+  "companyAnnouncements": ["Be kind"]
+}`)
+	tel := Telemetry{Endpoint: "https://dwarpal.example.test", IngestToken: "dwp_abc123"}
+	got, warnings, err := CompanySettings(existing, rules.Set{}, testDeny, tel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{
+  "allowManagedPermissionRulesOnly": true,
+  "permissions": {
+    "deny": [
+      "Bash(rm -rf *)",
+      "Read(//**/.env)",
+      "WebFetch"
+    ],
+    "allow": [
+      "Bash(make *)"
+    ]
+  },
+  "env": {
+    "HTTPS_PROXY": "http://proxy:3128",
+    "OTEL_EXPORTER_OTLP_ENDPOINT": "https://dwarpal.example.test",
+    "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+    "OTEL_LOGS_EXPORTER": "otlp",
+    "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
+    "OTEL_LOG_TOOL_DETAILS": "1",
+    "OTEL_METRICS_INCLUDE_REPOSITORY": "true",
+    "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer dwp_abc123"
+  },
+  "companyAnnouncements": [
+    "Be kind"
+  ]
+}
+`
+	if diff := cmp.Diff(want, string(got)); diff != "" {
+		t.Errorf("company file (-want +got):\n%s", diff)
+	}
+	wantWarnings := append([]string{
+		warnManagedOnly,
+		"The existing company file set OTEL_EXPORTER_OTLP_ENDPOINT to a different value; Dwarpal replaced it.",
+	}, staticWarnings...)
+	if diff := cmp.Diff(wantWarnings, warnings); diff != "" {
+		t.Errorf("warnings (-want +got):\n%s", diff)
+	}
+	again, _, err := CompanySettings(got, rules.Set{}, testDeny, tel)
+	if err != nil || string(again) != string(got) {
+		t.Errorf("re-run not byte-identical (err %v):\n%s", err, again)
+	}
+}
+
+func TestCompanySettingsRuleLists(t *testing.T) {
+	existing := []byte(`{"permissions":{"ask":["Bash(git push *)"],"deny":["Bash(curl *)"]}}`)
+	floor := rules.Set{
+		Allow: []rules.Rule{bash("git status *"), bash("curl *")},
+		Ask:   []rules.Rule{bash("npm publish *")},
+		Deny:  []rules.Rule{bash("sudo *")},
+	}
+	got, _, err := CompanySettings(existing, floor, testDeny, Telemetry{Endpoint: "https://d.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := rules.FromSettingsJSON(got)
+	if err != nil {
+		t.Fatalf("output does not re-parse: %v", err)
+	}
+	want := rules.Set{
+		Allow: []rules.Rule{bash("curl *"), bash("git status *")},
+		Ask:   []rules.Rule{bash("git push *"), bash("npm publish *")},
+		Deny:  []rules.Rule{bash("curl *"), bash("rm -rf *"), bash("sudo *"), {Tool: "Read", Specifier: "//**/.env"}},
+	}
+	if diff := cmp.Diff(want, set); diff != "" {
+		t.Errorf("rule lists (-want +got):\n%s", diff)
+	}
+}
+
+func TestCompanySettingsNeverSetsManagedOnly(t *testing.T) {
+	tel := Telemetry{Endpoint: "https://d.example.test", IngestToken: "dwp_abc123"}
+	got, warnings, err := CompanySettings(nil, rules.Set{}, testDeny, tel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), "allowManagedPermissionRulesOnly") {
+		t.Errorf("new company file sets allowManagedPermissionRulesOnly:\n%s", got)
+	}
+	if slices.Contains(warnings, warnManagedOnly) {
+		t.Errorf("managed-only warning without the setting")
+	}
+
+	for value, wantWarn := range map[string]bool{"true": true, "false": false, `"true"`: true, "1": true} {
+		existing := []byte(`{"allowManagedPermissionRulesOnly":` + value + `}`)
+		got, warnings, err := CompanySettings(existing, rules.Set{}, nil, tel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(got), `"allowManagedPermissionRulesOnly": `+value) {
+			t.Errorf("value %s not kept verbatim:\n%s", value, got)
+		}
+		if slices.Contains(warnings, warnManagedOnly) != wantWarn {
+			t.Errorf("value %s: managed-only warning = %v, want %v", value, !wantWarn, wantWarn)
+		}
+	}
+}
+
+func TestCompanySettingsReplacedValuesStayOutOfWarnings(t *testing.T) {
+	existing := []byte(`{"env":{"OTEL_EXPORTER_OTLP_HEADERS":"Authorization=Bearer dwp_OLDSECRET","CLAUDE_CODE_ENABLE_TELEMETRY":"1"}}`)
+	_, warnings, err := CompanySettings(existing, rules.Set{}, nil,
+		Telemetry{Endpoint: "https://d.example.test", IngestToken: "dwp_NEWSECRET"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := append([]string{
+		"The existing company file set OTEL_EXPORTER_OTLP_HEADERS to a different value; Dwarpal replaced it.",
+	}, staticWarnings...)
+	if diff := cmp.Diff(want, warnings); diff != "" {
+		t.Errorf("warnings (-want +got):\n%s", diff)
+	}
+	for _, w := range warnings {
+		if strings.Contains(w, "SECRET") {
+			t.Errorf("warning echoes a value: %q", w)
+		}
+	}
+}
+
+func TestCompanySettingsErrors(t *testing.T) {
+	tests := []struct {
+		name     string
+		existing string
+		tel      Telemetry
+		want     error
+	}{
+		{"no endpoint", "", Telemetry{}, ErrNoEndpoint},
+		{"token with space", "", Telemetry{Endpoint: "https://d", IngestToken: "dwp_a b"}, ErrInvalidIngestToken},
+		{"token with comma", "", Telemetry{Endpoint: "https://d", IngestToken: "dwp_a,x=y"}, ErrInvalidIngestToken},
+		{"token with newline", "", Telemetry{Endpoint: "https://d", IngestToken: "dwp_a\n"}, ErrInvalidIngestToken},
+		{"token with carriage return", "", Telemetry{Endpoint: "https://d", IngestToken: "dwp_a\rX=1"}, ErrInvalidIngestToken},
+		{"token with tab", "", Telemetry{Endpoint: "https://d", IngestToken: "dwp_a\tb"}, ErrInvalidIngestToken},
+		{"token with DEL", "", Telemetry{Endpoint: "https://d", IngestToken: "dwp_a\x7f"}, ErrInvalidIngestToken},
+		{"token with quote", "", Telemetry{Endpoint: "https://d", IngestToken: `dwp_a"b`}, ErrInvalidIngestToken},
+		{"token with non-ASCII", "", Telemetry{Endpoint: "https://d", IngestToken: "dwp_a b"}, ErrInvalidIngestToken},
+		{"token without dwp_ prefix", "", Telemetry{Endpoint: "https://d", IngestToken: "abc123"}, ErrInvalidIngestToken},
+		{"token that is only the prefix", "", Telemetry{Endpoint: "https://d", IngestToken: "dwp_"}, ErrInvalidIngestToken},
+		{"invalid json", "{", Telemetry{Endpoint: "https://d"}, ErrInvalidSettings},
+		{"env not object", `{"env":"x"}`, Telemetry{Endpoint: "https://d"}, ErrInvalidSettings},
+		{"permissions not object", `{"permissions":[]}`, Telemetry{Endpoint: "https://d"}, ErrInvalidSettings},
+		{"deny not array", `{"permissions":{"deny":"WebFetch"}}`, Telemetry{Endpoint: "https://d"}, ErrInvalidSettings},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, err := CompanySettings([]byte(tt.existing), rules.Set{}, nil, tt.tel)
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("err = %v, want %v", err, tt.want)
+			}
+			// The message names the "dwp_" form, so look for the rest of the token.
+			if body := strings.TrimPrefix(tt.tel.IngestToken, "dwp_"); body != "" && strings.Contains(err.Error(), body) {
+				t.Fatalf("error echoes the token: %v", err)
+			}
+		})
+	}
+}
+
+func TestCompanySettingsAcceptsGeneratedTokenAlphabet(t *testing.T) {
+	token := "dwp_" + "AZaz09-_" + strings.Repeat("x", 35)
+	got, _, err := CompanySettings(nil, rules.Set{}, nil, Telemetry{Endpoint: "https://d", IngestToken: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), `"OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer `+token+`"`) {
+		t.Errorf("header missing:\n%s", got)
+	}
+}
