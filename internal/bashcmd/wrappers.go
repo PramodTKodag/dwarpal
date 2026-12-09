@@ -113,6 +113,9 @@ var neverGeneralize = []string{
 	// print the content of any file, secrets included (cat .env, grep -r token ~)
 	"cat", "head", "tail", "grep", "egrep", "fgrep", "zgrep", "diff", "file", "ag", "less", "more",
 	"xxd", "hexdump", "strings", "od", "tac", "nl", "cut", "zcat", "bat",
+	"bzcat", "xzcat", "lzcat", "zless", "zmore", "bzgrep", "xzgrep", "zdiff", "ack", "ugrep",
+	"sdiff", "diff3", "cmp", "paste", "rev", "fold", "fmt", "pr", "expand", "unexpand", "column",
+	"comm", "join", "jq", "iconv",
 }
 
 var findActions = []string{"-exec", "-execdir", "-ok", "-okdir", "-delete"}

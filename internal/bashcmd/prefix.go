@@ -36,8 +36,9 @@ var depthTable = []depthRule{
 	{[]string{"npm", "run"}, 3}, {[]string{"pnpm", "run"}, 3}, {[]string{"poetry", "run"}, 3},
 	{[]string{"uv", "run"}, 3}, {[]string{"yarn", "run"}, 3},
 	{[]string{"uv", "tool"}, 3}, {[]string{"docker", "container"}, 3},
-	// npm aliases of "npm run"
+	// aliases of "npm run" and "pnpm run"
 	{[]string{"npm", "run-script"}, 3}, {[]string{"npm", "rum"}, 3}, {[]string{"npm", "urn"}, 3},
+	{[]string{"pnpm", "run-script"}, 3},
 	// groups with destructive subcommands (prune, rm, delete, clear, set): read-only ones only
 	{[]string{"git", "stash"}, neverLearned},
 	{[]string{"git", "stash", "list"}, 3}, {[]string{"git", "stash", "show"}, 3},
