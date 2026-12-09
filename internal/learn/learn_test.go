@@ -395,6 +395,16 @@ func TestLearnExistingDenyConflict(t *testing.T) {
 			},
 		},
 		{
+			name: "a double-slash deny cannot be checked against a relative evidence path and conflicts",
+			existing: func(t *testing.T) rules.Layers {
+				return rules.Layers{}.Add(companyRule(t, rules.Deny, "Edit(//infra/**)"))
+			},
+			calls: three(web, toolcall.Call{ToolName: "Edit", FilePath: "web/infra/main.tf", RepoPath: "infra/main.tf"}),
+			want: func(t *testing.T) []Conflict {
+				return []Conflict{{Candidate: repoRule(t, web, rules.Allow, "Edit(/infra/main.tf)"), DenyRule: mustRule(t, "Edit(//infra/**)"), Reason: reasonExistingCompanyDeny}}
+			},
+		},
+		{
 			name: "an unverifiable repo deny conflicts",
 			existing: func(t *testing.T) rules.Layers {
 				return rules.Layers{}.Add(repoRule(t, web, rules.Deny, "Edit(./secrets/**)"))
