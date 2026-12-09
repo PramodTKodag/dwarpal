@@ -1,0 +1,62 @@
+# Dwarpal export report
+
+Suggestion set created 2026-12-08T12:00:00Z.
+
+## Replay
+
+| Check | Result |
+|---|---|
+| Calls replayed | 120 |
+| Pop-ups removed | 55 |
+| Over-broad rules | 0 |
+| Newly blocked calls | 0 |
+| Stale rules | 1 |
+| Unverifiable rules | 0 |
+| Result | Passed |
+
+Stale rules (matched no call; never removed automatically):
+
+- repo `github.com/acme/frontend` allow `Bash(make lint *)`
+
+## Rules added
+
+| ID | Scope | Behavior | Rule | Calls | Developers | Repos | Pop-ups removed |
+|---|---|---|---|---|---|---|---|
+| a1b2c3d4e5f6 | company | allow | `Bash(git status *)` | 40 | 6 | 4 | 38 |
+| 0f9e8d7c6b5a | repo `github.com/acme/frontend` | allow | `Bash(npm test *)` | 12 | 3 | 1 | 12 |
+| 123456abcdef | repo `github.com/acme/frontend` | allow | `Bash(grep a\|b *)` | 5 | 2 | 1 | 5 |
+
+## Deny-list conflicts (never suggested)
+
+| Candidate | Deny rule | Reason |
+|---|---|---|
+| `Bash(rm -rf dist *)` | `Bash(rm -rf *)` | destructive |
+
+## Drift since the last export
+
+- New tools: `mcp__github__create_pr`
+- Human-approved prompts by tool: `Bash` 9, `Edit` 2
+- Stale rules: 0
+- Calls with no resolved repo path: 3
+
+## Warnings
+
+- Repo github.com/acme/backend has suggestions but no checkout under --repos; its rules were not exported.
+- Repo rules in .claude/settings.json apply only when a Claude Code session starts at the repository root.
+
+## Shipping
+
+Review `diff.patch` first. Dwarpal never writes outside this export folder.
+
+- Repo files: copy each `repos/<host>/<owner>/<repo>/.claude/settings.json` into that repository and open a pull request.
+- Company file: deploy `company/managed-settings.json` through MDM to:
+  - macOS: `/Library/Application Support/ClaudeCode/managed-settings.json`
+  - Linux: `/etc/claude-code/managed-settings.json`
+  - Windows: `C:\Program Files\ClaudeCode\managed-settings.json`
+
+## Running the next export
+
+Run `dwarpal suggest` and `dwarpal replay` first, then export:
+
+- Binary: `dwarpal export --repos ~/code --out ./dwarpal-out`
+- Docker Compose: `docker compose run --rm -v ~/code:/repos:ro -v ./dwarpal-out:/out dwarpal export --repos /repos --out /out`
