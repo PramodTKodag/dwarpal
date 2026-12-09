@@ -1,6 +1,7 @@
 package export
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"slices"
@@ -156,4 +157,49 @@ func telemetryEnv(t Telemetry) []envVar {
 		vars = append(vars, envVar{envOTLPHeaders, "Authorization=Bearer " + t.IngestToken})
 	}
 	return vars
+}
+
+// maskedValue replaces every secret env value MaskEnvSecrets hides.
+const maskedValue = "***"
+
+// MaskEnvSecrets returns settings re-encoded with every env value replaced by "***", except the
+// telemetry variables CompanySettings writes that hold no secret. The ingest token header and
+// any other company env value (a proxy URL with credentials, an API key) are masked, because
+// diff.patch is pasted into pull requests and chats. nil or JSON-whitespace-only input is
+// returned as is, so an absent file stays absent in the diff. Errors never carry a value.
+func MaskEnvSecrets(settings []byte) ([]byte, error) {
+	if len(bytes.Trim(settings, jsonWhitespace)) == 0 {
+		return settings, nil
+	}
+	root, err := parseObject(settings)
+	if err != nil {
+		return nil, fmt.Errorf("mask env: %w", err)
+	}
+	if _, ok := root.get("env"); ok {
+		env, err := childObject(root, "env")
+		if err != nil {
+			return nil, fmt.Errorf("mask env: %w", err)
+		}
+		for _, name := range env.keys {
+			if !isPublicEnv(name) {
+				env.set(name, maskedValue)
+			}
+		}
+	}
+	out, err := encode(root)
+	if err != nil {
+		return nil, fmt.Errorf("mask env: %w", err)
+	}
+	return out, nil
+}
+
+// isPublicEnv reports whether name is a telemetry variable whose value is not a secret: every
+// variable telemetryEnv writes except OTEL_EXPORTER_OTLP_HEADERS, which carries the token.
+func isPublicEnv(name string) bool {
+	switch name {
+	case "CLAUDE_CODE_ENABLE_TELEMETRY", "OTEL_LOGS_EXPORTER", "OTEL_EXPORTER_OTLP_PROTOCOL",
+		"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_LOG_TOOL_DETAILS", "OTEL_METRICS_INCLUDE_REPOSITORY":
+		return true
+	}
+	return false
 }

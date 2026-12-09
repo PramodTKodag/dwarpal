@@ -1,0 +1,216 @@
+=== company/managed-settings.json ===
+{
+  "permissions": {
+    "allow": [
+      "Bash(git status *)"
+    ],
+    "deny": [
+      "Bash(aws configure export-credentials *)",
+      "Bash(aws configure get *)",
+      "Bash(aws secretsmanager get-secret-value *)",
+      "Bash(az account get-access-token *)",
+      "Bash(bash -s*)",
+      "Bash(bash)",
+      "Bash(cargo publish *)",
+      "Bash(dropdb *)",
+      "Bash(gcloud auth application-default print-*)",
+      "Bash(gcloud auth print-*)",
+      "Bash(git push * --force*)",
+      "Bash(git push * -f *)",
+      "Bash(git push --force*)",
+      "Bash(git push -f *)",
+      "Bash(git reset --hard *)",
+      "Bash(kubectl delete *)",
+      "Bash(mysql *DROP *)",
+      "Bash(mysql *TRUNCATE *)",
+      "Bash(mysql *drop *)",
+      "Bash(mysql *truncate *)",
+      "Bash(mysqladmin * drop *)",
+      "Bash(mysqladmin drop *)",
+      "Bash(npm publish *)",
+      "Bash(psql *DROP *)",
+      "Bash(psql *TRUNCATE *)",
+      "Bash(psql *drop *)",
+      "Bash(psql *truncate *)",
+      "Bash(rm -rf /)",
+      "Bash(rm -rf ~)",
+      "Bash(rm -rf ~/)",
+      "Bash(sh -s*)",
+      "Bash(sh)",
+      "Bash(sudo *)",
+      "Bash(terraform destroy *)",
+      "Bash(zsh)",
+      "Read(*.key)",
+      "Read(*.pem)",
+      "Read(.env)",
+      "Read(.env.*)",
+      "Read(~/.aws/**)",
+      "Read(~/.config/gcloud/**)",
+      "Read(~/.gnupg/**)",
+      "Read(~/.kube/**)",
+      "Read(~/.netrc)",
+      "Read(~/.ssh/**)"
+    ]
+  },
+  "env": {
+    "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+    "OTEL_LOGS_EXPORTER": "otlp",
+    "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
+    "OTEL_EXPORTER_OTLP_ENDPOINT": "https://dwarpal.example.test",
+    "OTEL_LOG_TOOL_DETAILS": "1",
+    "OTEL_METRICS_INCLUDE_REPOSITORY": "true"
+  }
+}
+=== diff.patch ===
+--- /dev/null
++++ b/company/managed-settings.json
+@@ -0,0 +1,62 @@
++{
++  "permissions": {
++    "allow": [
++      "Bash(git status *)"
++    ],
++    "deny": [
++      "Bash(aws configure export-credentials *)",
++      "Bash(aws configure get *)",
++      "Bash(aws secretsmanager get-secret-value *)",
++      "Bash(az account get-access-token *)",
++      "Bash(bash -s*)",
++      "Bash(bash)",
++      "Bash(cargo publish *)",
++      "Bash(dropdb *)",
++      "Bash(gcloud auth application-default print-*)",
++      "Bash(gcloud auth print-*)",
++      "Bash(git push * --force*)",
++      "Bash(git push * -f *)",
++      "Bash(git push --force*)",
++      "Bash(git push -f *)",
++      "Bash(git reset --hard *)",
++      "Bash(kubectl delete *)",
++      "Bash(mysql *DROP *)",
++      "Bash(mysql *TRUNCATE *)",
++      "Bash(mysql *drop *)",
++      "Bash(mysql *truncate *)",
++      "Bash(mysqladmin * drop *)",
++      "Bash(mysqladmin drop *)",
++      "Bash(npm publish *)",
++      "Bash(psql *DROP *)",
++      "Bash(psql *TRUNCATE *)",
++      "Bash(psql *drop *)",
++      "Bash(psql *truncate *)",
++      "Bash(rm -rf /)",
++      "Bash(rm -rf ~)",
++      "Bash(rm -rf ~/)",
++      "Bash(sh -s*)",
++      "Bash(sh)",
++      "Bash(sudo *)",
++      "Bash(terraform destroy *)",
++      "Bash(zsh)",
++      "Read(*.key)",
++      "Read(*.pem)",
++      "Read(.env)",
++      "Read(.env.*)",
++      "Read(~/.aws/**)",
++      "Read(~/.config/gcloud/**)",
++      "Read(~/.gnupg/**)",
++      "Read(~/.kube/**)",
++      "Read(~/.netrc)",
++      "Read(~/.ssh/**)"
++    ]
++  },
++  "env": {
++    "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
++    "OTEL_LOGS_EXPORTER": "otlp",
++    "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
++    "OTEL_EXPORTER_OTLP_ENDPOINT": "https://dwarpal.example.test",
++    "OTEL_LOG_TOOL_DETAILS": "1",
++    "OTEL_METRICS_INCLUDE_REPOSITORY": "true"
++  }
++}
+--- a/repos/github.com/acme/frontend/.claude/settings.json
++++ b/repos/github.com/acme/frontend/.claude/settings.json
+@@ -1 +1,9 @@
+-{"model": "sonnet", "permissions": {"allow": ["Bash(make build *)"]}}
++{
++  "model": "sonnet",
++  "permissions": {
++    "allow": [
++      "Bash(make build *)",
++      "Bash(npm test *)"
++    ]
++  }
++}
+=== report.md ===
+# Dwarpal export report
+
+Suggestion set created 2026-12-08T12:00:00Z.
+
+## Replay
+
+| Check | Result |
+|---|---|
+| Calls replayed | 0 |
+| Pop-ups removed | 0 |
+| Over-broad rules | 0 |
+| Newly blocked calls | 0 |
+| Stale rules | 1 |
+| Unverifiable rules | 0 |
+| Result | Passed |
+
+Stale rules (matched no call; never removed automatically):
+
+- repo `github.com/acme/frontend` allow `Bash(make build *)`
+
+## Rules added
+
+| ID | Scope | Behavior | Rule | Calls | Developers | Repos | Pop-ups removed |
+|---|---|---|---|---|---|---|---|
+| c1 | company | allow | `Bash(git status *)` | 12 | 3 | 1 | 12 |
+| f1 | repo `github.com/acme/frontend` | allow | `Bash(npm test *)` | 12 | 3 | 1 | 12 |
+
+## Deny-list conflicts (never suggested)
+
+None.
+
+## Drift since the last export
+
+- New tools: none
+- Human-approved prompts by tool: none
+- Stale rules: 0
+- Calls with no resolved repo path: 0
+
+## Warnings
+
+- Repo `github.com/acme/backend` has suggestions but no checkout under --repos; its rules were not exported.
+- No --company-file given: the company file was generated from scratch; deploying it replaces any existing managed settings. Without it, Dwarpal cannot detect rules a human removed from the company file.
+- No ingest token was given, so the company file has no OTEL_EXPORTER_OTLP_HEADERS. Add OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer <token> before deploying, or re-run export with --ingest-token-file.
+- Server-managed settings outrank MDM and file-based managed settings. Where server-managed settings are in use, Claude Code ignores this file; ship the same content through the channel already in use.
+- Claude Code permission rules for Bash, Read and Edit are not a security boundary. Pair them with Claude Code sandboxing.
+- Repo rules in .claude/settings.json apply only when a Claude Code session starts at the repository root.
+
+## Shipping
+
+Review `diff.patch` first. Dwarpal never writes outside this export folder.
+
+- Repo files: copy each `repos/<host>/<owner>/<repo>/.claude/settings.json` into that repository and open a pull request.
+- Company file: deploy `company/managed-settings.json` through MDM to:
+  - macOS: `/Library/Application Support/ClaudeCode/managed-settings.json`
+  - Linux: `/etc/claude-code/managed-settings.json`
+  - Windows: `C:\Program Files\ClaudeCode\managed-settings.json`
+
+## Running the next export
+
+Run `dwarpal suggest` and `dwarpal replay` first, then export:
+
+- Binary: `dwarpal export --repos ~/code --out ./dwarpal-out`
+- Docker Compose: `docker compose run --rm -v ~/code:/repos:ro -v ./dwarpal-out:/out dwarpal export --repos /repos --out /out`
+=== repos/github.com/acme/frontend/.claude/settings.json ===
+{
+  "model": "sonnet",
+  "permissions": {
+    "allow": [
+      "Bash(make build *)",
+      "Bash(npm test *)"
+    ]
+  }
+}

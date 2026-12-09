@@ -262,3 +262,81 @@ func TestCompanySettingsAcceptsGeneratedTokenAlphabet(t *testing.T) {
 		t.Errorf("header missing:\n%s", got)
 	}
 }
+
+// diff.patch is pasted into pull requests and chats, so every company env value that may be a
+// secret is masked: the ingest token header and anything else (a proxy URL with credentials).
+func TestMaskEnvSecrets(t *testing.T) {
+	existing := []byte(`{"model":"sonnet","env":{"HTTPS_PROXY":"http://user:SECRET-PASS@proxy:3128",` +
+		`"OTEL_EXPORTER_OTLP_HEADERS":"Authorization=Bearer dwp_SECRET","CLAUDE_CODE_ENABLE_TELEMETRY":"1",` +
+		`"OTEL_LOGS_EXPORTER":"otlp","OTEL_EXPORTER_OTLP_PROTOCOL":"http/protobuf",` +
+		`"OTEL_EXPORTER_OTLP_ENDPOINT":"https://d","OTEL_LOG_TOOL_DETAILS":"1",` +
+		`"OTEL_METRICS_INCLUDE_REPOSITORY":"true","RETRIES":3,"NESTED":{"k":"SECRET-NESTED"}},` +
+		`"permissions":{"allow":["Bash(ls *)"]}}`)
+	got, err := MaskEnvSecrets(existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{
+  "model": "sonnet",
+  "env": {
+    "HTTPS_PROXY": "***",
+    "OTEL_EXPORTER_OTLP_HEADERS": "***",
+    "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+    "OTEL_LOGS_EXPORTER": "otlp",
+    "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
+    "OTEL_EXPORTER_OTLP_ENDPOINT": "https://d",
+    "OTEL_LOG_TOOL_DETAILS": "1",
+    "OTEL_METRICS_INCLUDE_REPOSITORY": "true",
+    "RETRIES": "***",
+    "NESTED": "***"
+  },
+  "permissions": {
+    "allow": [
+      "Bash(ls *)"
+    ]
+  }
+}
+`
+	if diff := cmp.Diff(want, string(got)); diff != "" {
+		t.Errorf("masked settings (-want +got):\n%s", diff)
+	}
+}
+
+func TestMaskEnvSecretsKeepsAbsentAndEnvFreeFiles(t *testing.T) {
+	if got, err := MaskEnvSecrets(nil); got != nil || err != nil {
+		t.Errorf("MaskEnvSecrets(nil) = %q, %v; want nil, nil", got, err)
+	}
+	got, err := MaskEnvSecrets([]byte(`{"model":"sonnet"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "{\n  \"model\": \"sonnet\"\n}\n"; string(got) != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestMaskEnvSecretsRejectsWithoutEchoingValues(t *testing.T) {
+	for name, in := range map[string]string{
+		"env not an object": `{"env":"SECRET-VALUE"}`,
+		"malformed":         `{"env":{"A":"SECRET-VALUE"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := MaskEnvSecrets([]byte(in))
+			if !errors.Is(err, ErrInvalidSettings) {
+				t.Fatalf("err = %v, want ErrInvalidSettings", err)
+			}
+			if strings.Contains(err.Error(), "SECRET") {
+				t.Errorf("error echoes a value: %v", err)
+			}
+		})
+	}
+}
+
+// Every telemetry variable except the headers one is public; a new one must be classified.
+func TestIsPublicEnvCoversTelemetryEnv(t *testing.T) {
+	for _, v := range telemetryEnv(Telemetry{Endpoint: "https://d", IngestToken: "dwp_x"}) {
+		if got, want := isPublicEnv(v.name), v.name != envOTLPHeaders; got != want {
+			t.Errorf("isPublicEnv(%s) = %v, want %v", v.name, got, want)
+		}
+	}
+}
