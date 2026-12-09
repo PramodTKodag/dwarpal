@@ -116,6 +116,53 @@ func TestRun(t *testing.T) {
 	}
 }
 
+// Over-broad means a proposed rule newly allows a call a human rejected. A rule already in
+// the current layers is not new risk from the proposal, so it is neither counted nor attached.
+func TestRunOverBroadCountsOnlyNewRules(t *testing.T) {
+	human := repoRule(rules.Allow, "Bash", "npm *")
+	added := repoRule(rules.Allow, "Bash", "npm test *")
+	rejected := bashCall("toolu_09", "npm test --watch", toolcall.DecisionReject, toolcall.SourceUserReject)
+
+	tests := []struct {
+		name         string
+		current      rules.Layers
+		proposed     rules.Layers
+		wantOver []Item
+	}{
+		{
+			name:     "allowed only by an existing human rule",
+			current:  layersOf(human),
+			proposed: layersOf(human),
+		},
+		{
+			name:         "allowed by a human rule and a new rule",
+			current:      layersOf(human),
+			proposed:     layersOf(human, added),
+			wantOver: []Item{{Call: rejected, Rules: []rules.ScopedRule{added}}},
+		},
+		{
+			name:         "allowed only by a new rule",
+			current:      layersOf(),
+			proposed:     layersOf(added),
+			wantOver: []Item{{Call: rejected, Rules: []rules.ScopedRule{added}}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Run(callsOf(rejected), tt.current, tt.proposed)
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if diff := cmp.Diff(tt.wantOver, got.OverBroad, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("OverBroad (-want +got):\n%s", diff)
+			}
+			if wantPassed := len(tt.wantOver) == 0; got.Passed() != wantPassed {
+				t.Errorf("Passed() = %v, want %v", got.Passed(), wantPassed)
+			}
+		})
+	}
+}
+
 // A proposed allow rule the matcher cannot evaluate may still allow the call on a laptop, so a
 // human-rejected call it could cover fails the gate instead of passing silently.
 func TestRunUnverifiableAllowOnRejectedCallIsOverBroad(t *testing.T) {

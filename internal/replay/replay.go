@@ -26,15 +26,16 @@ type Report struct {
 	TotalCalls    int
 }
 
-// Passed reports whether no proposed rule allows a call a human rejected.
+// Passed reports whether no proposed rule newly allows a call a human rejected.
 func (r Report) Passed() bool { return len(r.OverBroad) == 0 }
 
 // Run evaluates every call under the current and the proposed layers.
 //
 //   - Pop-up removed: a human approved the call, current asks or has no match, proposed allows.
-//   - Over-broad: a human rejected the call and proposed allows it, or a new proposed allow
-//     rule could not be evaluated for it. The gate fails closed: Claude Code may resolve such
-//     a rule on a laptop and allow the call.
+//   - Over-broad: a human rejected the call and a proposed rule that is not in current newly
+//     allows it, or a new proposed allow rule could not be evaluated for it. A call allowed
+//     only by rules already in current is not counted. The gate fails closed: Claude Code may
+//     resolve an unevaluated rule on a laptop and allow the call.
 //   - Newly blocked: the call was accepted, current does not deny it, proposed denies it.
 //   - Stale: an existing allow or ask rule that decided no call.
 //   - Unverifiable: a rule the matcher could not evaluate (cwd-relative path rules).
@@ -57,7 +58,9 @@ func Run(calls iter.Seq2[toolcall.Call, error], current, proposed rules.Layers) 
 
 		switch {
 		case call.HumanRejected() && after.Outcome == rules.OutcomeAllow:
-			rep.OverBroad = append(rep.OverBroad, Item{Call: call, Rules: after.Matched})
+			if added := newRules(after.Matched, existing); len(added) > 0 {
+				rep.OverBroad = append(rep.OverBroad, Item{Call: call, Rules: added})
+			}
 		case call.HumanApproved() && prompted(before.Outcome) && after.Outcome == rules.OutcomeAllow:
 			rep.PopupsRemoved++
 		}
@@ -79,6 +82,18 @@ func Run(calls iter.Seq2[toolcall.Call, error], current, proposed rules.Layers) 
 // prompted reports whether Claude Code would show a permission prompt for this outcome.
 func prompted(o rules.Outcome) bool {
 	return o == rules.OutcomeAsk || o == rules.OutcomeNoMatch
+}
+
+// newRules returns the rules that are not already in the current layers, in the order
+// Evaluate returned them.
+func newRules(matched []rules.ScopedRule, existing map[rules.ScopedRule]bool) []rules.ScopedRule {
+	var out []rules.ScopedRule
+	for _, r := range matched {
+		if !existing[r] {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // newUnverifiableAllows returns the unverifiable allow rules that are not already in the
