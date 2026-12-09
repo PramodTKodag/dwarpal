@@ -71,65 +71,74 @@ func (s *Store) SaveExport(ctx context.Context, rec ExportRecord) error {
 
 // LatestExport returns the most recent export. ErrNotFound if nothing was exported yet.
 func (s *Store) LatestExport(ctx context.Context) (ExportRecord, error) {
-	var (
-		rec       ExportRecord
-		createdAt string
-		exported  string
-	)
+	var row exportRow
 	err := s.state.QueryRowContext(ctx,
 		`SELECT set_id, created_at, exported, content_sha FROM exports ORDER BY id DESC LIMIT 1`).
-		Scan(&rec.SetID, &createdAt, &exported, &rec.ContentSHA)
+		Scan(&row.setID, &row.createdAt, &row.exported, &row.contentSHA)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ExportRecord{}, fmt.Errorf("latest export: %w", ErrNotFound)
 	}
 	if err != nil {
 		return ExportRecord{}, fmt.Errorf("latest export: %w", mapErr(err))
 	}
-	if rec.CreatedAt, err = time.Parse(time.RFC3339Nano, createdAt); err != nil {
-		return ExportRecord{}, fmt.Errorf("latest export: created_at: %w", err)
-	}
-	if err := json.Unmarshal([]byte(exported), &rec.Exported); err != nil {
-		return ExportRecord{}, fmt.Errorf("latest export: decode rules: %w", err)
+	rec, err := row.record()
+	if err != nil {
+		return ExportRecord{}, fmt.Errorf("latest export: %w", err)
 	}
 	return rec, nil
 }
 
-// ExportHistory returns the union of the rules written by every export and the time of the newest
-// one. A rule that a human removed after an earlier export is still in the union, which is how
-// later runs recognise the removal. ErrNotFound if nothing was exported yet.
-func (s *Store) ExportHistory(ctx context.Context) (exported rules.Layers, lastAt time.Time, err error) {
-	rows, err := s.state.QueryContext(ctx, `SELECT created_at, exported FROM exports ORDER BY id`)
+// ExportHistory returns every export, oldest id first. Records outlive their pruned suggestion
+// sets, so a rule that a human removed after any earlier export can still be recognised.
+// ErrNotFound if nothing was exported yet.
+func (s *Store) ExportHistory(ctx context.Context) ([]ExportRecord, error) {
+	rows, err := s.state.QueryContext(ctx,
+		`SELECT set_id, created_at, exported, content_sha FROM exports ORDER BY id`)
 	if err != nil {
-		return rules.Layers{}, time.Time{}, fmt.Errorf("export history: %w", mapErr(err))
+		return nil, fmt.Errorf("export history: %w", mapErr(err))
 	}
 	defer func() { _ = rows.Close() }()
-	var found bool
+	var history []ExportRecord
 	for rows.Next() {
-		var createdAt, body string
-		if err := rows.Scan(&createdAt, &body); err != nil {
-			return rules.Layers{}, time.Time{}, fmt.Errorf("export history: %w", mapErr(err))
+		var row exportRow
+		if err := rows.Scan(&row.setID, &row.createdAt, &row.exported, &row.contentSHA); err != nil {
+			return nil, fmt.Errorf("export history: %w", mapErr(err))
 		}
-		at, err := time.Parse(time.RFC3339Nano, createdAt)
+		rec, err := row.record()
 		if err != nil {
-			return rules.Layers{}, time.Time{}, fmt.Errorf("export history: created_at: %w", err)
+			return nil, fmt.Errorf("export history: %w", err)
 		}
-		var layers rules.Layers
-		if err := json.Unmarshal([]byte(body), &layers); err != nil {
-			return rules.Layers{}, time.Time{}, fmt.Errorf("export history: decode rules: %w", err)
-		}
-		for _, sr := range layers.Rules() {
-			exported = exported.Add(sr)
-		}
-		if at.After(lastAt) {
-			lastAt = at
-		}
-		found = true
+		history = append(history, rec)
 	}
 	if err := rows.Err(); err != nil {
-		return rules.Layers{}, time.Time{}, fmt.Errorf("export history: %w", mapErr(err))
+		return nil, fmt.Errorf("export history: %w", mapErr(err))
 	}
-	if !found {
-		return rules.Layers{}, time.Time{}, fmt.Errorf("export history: %w", ErrNotFound)
+	if len(history) == 0 {
+		return nil, fmt.Errorf("export history: %w", ErrNotFound)
 	}
-	return exported, lastAt, nil
+	return history, nil
+}
+
+// errBadTimestamp replaces time.Parse errors, which quote the stored value.
+var errBadTimestamp = errors.New("not an RFC 3339 timestamp")
+
+// exportRow is one exports row as stored.
+type exportRow struct {
+	setID      int64
+	createdAt  string
+	exported   string
+	contentSHA string
+}
+
+// record decodes the row. Errors name the column, never the stored value.
+func (r exportRow) record() (ExportRecord, error) {
+	createdAt, err := time.Parse(time.RFC3339Nano, r.createdAt)
+	if err != nil {
+		return ExportRecord{}, fmt.Errorf("created_at: %w", errBadTimestamp)
+	}
+	var exported rules.Layers
+	if err := json.Unmarshal([]byte(r.exported), &exported); err != nil {
+		return ExportRecord{}, fmt.Errorf("decode rules: %w", err)
+	}
+	return ExportRecord{SetID: r.setID, CreatedAt: createdAt, Exported: exported, ContentSHA: r.contentSHA}, nil
 }

@@ -125,10 +125,10 @@ func TestExportRecords(t *testing.T) {
 	}
 }
 
-func TestExportHistoryUnionsEveryExport(t *testing.T) {
+func TestExportHistoryReturnsEveryExportByID(t *testing.T) {
 	ctx := t.Context()
 	st := openReplayExportStore(t)
-	if _, _, err := st.ExportHistory(ctx); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.ExportHistory(ctx); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("ExportHistory before any export: err = %v, want ErrNotFound", err)
 	}
 	setID, err := st.SaveSuggestionSet(ctx, learn.SuggestionSet{CreatedAt: time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)})
@@ -140,34 +140,33 @@ func TestExportHistoryUnionsEveryExport(t *testing.T) {
 	firstRules = firstRules.Add(companyAllow("git status *"))
 	firstRules = firstRules.Add(repoAllow("github.com/acme/frontend", "npm test *"))
 	secondRules = secondRules.Add(companyAllow("git diff *"))
-	secondRules = secondRules.Add(repoAllow("github.com/acme/frontend", "npm run lint *"))
 	secondRules = secondRules.Add(repoAllow("github.com/acme/backend", "make test *"))
 
-	older := time.Date(2026, 12, 8, 13, 0, 0, 0, time.UTC)
+	ist := time.FixedZone("IST", 5*3600+1800)
+	older := time.Date(2026, 12, 8, 13, 0, 0, 0, ist)
 	newer := older.Add(48 * time.Hour)
-	// Saved newest first so the result cannot rely on insertion order for lastAt.
-	for _, rec := range []store.ExportRecord{
+	// Saved newest first: the history is in id (save) order, not created_at order.
+	saved := []store.ExportRecord{
 		{SetID: setID, CreatedAt: newer, Exported: secondRules, ContentSHA: strings.Repeat("cd", 32)},
-		{SetID: setID, CreatedAt: older, Exported: firstRules, ContentSHA: strings.Repeat("ab", 32)},
-	} {
+		{SetID: setID + 7, CreatedAt: older, Exported: firstRules, ContentSHA: strings.Repeat("ab", 32)},
+	}
+	for _, rec := range saved {
 		if err := st.SaveExport(ctx, rec); err != nil {
 			t.Fatalf("SaveExport: %v", err)
 		}
 	}
 
-	var want rules.Layers
-	for _, sr := range append(firstRules.Rules(), secondRules.Rules()...) {
-		want = want.Add(sr)
+	want := make([]store.ExportRecord, len(saved))
+	for i, rec := range saved {
+		rec.CreatedAt = rec.CreatedAt.UTC()
+		want[i] = rec
 	}
-	got, lastAt, err := st.ExportHistory(ctx)
+	got, err := st.ExportHistory(ctx)
 	if err != nil {
 		t.Fatalf("ExportHistory: %v", err)
 	}
-	if diff := cmp.Diff(want.Rules(), got.Rules()); diff != "" {
-		t.Errorf("ExportHistory rules (-want +got):\n%s", diff)
-	}
-	if !lastAt.Equal(newer) {
-		t.Errorf("ExportHistory lastAt = %v, want %v", lastAt, newer)
+	if diff := cmp.Diff(want, got, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("ExportHistory (-want +got):\n%s", diff)
 	}
 }
 
@@ -204,5 +203,12 @@ func TestSuggestionPruneKeepsExportHistoryAndDropsReplays(t *testing.T) {
 	}
 	if diff := cmp.Diff(rec, got, cmpopts.EquateEmpty()); diff != "" {
 		t.Errorf("LatestExport after prune (-want +got):\n%s", diff)
+	}
+	history, err := st.ExportHistory(ctx)
+	if err != nil {
+		t.Fatalf("ExportHistory after prune: %v", err)
+	}
+	if diff := cmp.Diff([]store.ExportRecord{rec}, history, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("ExportHistory after prune (-want +got):\n%s", diff)
 	}
 }

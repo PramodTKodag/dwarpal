@@ -163,7 +163,14 @@ func scopeLabel(s rules.Scope) string {
 // codeSpan wraps s, escaped by safeText, in a Markdown code span that survives backticks in s.
 // safeText already turns CR and LF into \u000d and \u000a, so the span stays on one line.
 func codeSpan(s string) string {
-	s = safeText(s)
+	return CodeSpan(safeText(s))
+}
+
+// CodeSpan wraps s in a Markdown code span that survives backticks in s, so a repo name or rule
+// interpolated into a warning cannot render as a link or emphasis in report.md. It does not
+// escape unsafe runes: RenderReport escapes every warning, and any other display of the result
+// must escape it too.
+func CodeSpan(s string) string {
 	fence := "`"
 	for strings.Contains(s, fence) {
 		fence += "`"

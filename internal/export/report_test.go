@@ -5,6 +5,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 	"unicode"
@@ -93,6 +94,27 @@ func TestCodeSpan(t *testing.T) {
 		if got := codeSpan(in); got != want {
 			t.Errorf("codeSpan(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// TestCodeSpanInWarnings checks that callers can fence call-derived values in a warning, and
+// that RenderReport escapes the warning once: no Markdown link, one-line output, a backslash
+// doubled once.
+func TestCodeSpanInWarnings(t *testing.T) {
+	for in, want := range map[string]string{
+		"[x](https://evil.example)": "`[x](https://evil.example)`",
+		"Bash(echo `x`)":            "`` Bash(echo `x`) ``",
+		"a\x1bb":                    "`a\x1bb`",
+	} {
+		if got := CodeSpan(in); got != want {
+			t.Errorf("CodeSpan(%q) = %q, want %q", in, got, want)
+		}
+	}
+	warning := "Repo " + CodeSpan("[x](https://evil.example)\x1b[2J") + " rule " + CodeSpan(`Bash(echo a\b)`)
+	got := string(RenderReport(learn.SuggestionSet{}, replay.Report{}, []string{warning}))
+	want := "- Repo `[x](https://evil.example)\\u001b[2J` rule `Bash(echo a\\\\b)`\n"
+	if !strings.Contains(got, want) {
+		t.Errorf("report warning not escaped once inside code spans; want line %q in:\n%s", want, got)
 	}
 }
 
