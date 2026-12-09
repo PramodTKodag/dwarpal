@@ -11,7 +11,7 @@ This guide is for the platform lead who runs Dwarpal for a team. It covers insta
 
 ## Install with Docker Compose (recommended)
 
-You need Docker Engine with the Compose plugin on a Linux host, plus `git`, `jq` and the GitHub CLI (`gh`) for the verification step.
+You need Docker Engine with the Compose and buildx plugins on a Linux host, plus `git`, `jq` and the GitHub CLI (`gh`). Verification uses `gh`, so run `gh auth login` first.
 
 ### 1. Get `compose.yaml` at the release you're installing
 
@@ -22,23 +22,25 @@ cd /opt/dwarpal
 
 ### 2. Use the published, verified image
 
-Look up the image digest, verify the attestation for that digest, then pin it. Details are in [Verify a release](#verify-a-release).
+Look up the image digest, verify the attestation for that digest, then pin it. Details are in [Verify a release](#verify-a-release). The steps are chained with `&&`: if the digest lookup or the verification fails, nothing is written to `.env` and nothing is pulled.
 
 ```sh
 DIGEST="$(sudo docker buildx imagetools inspect ghcr.io/pramodtkodag/dwarpal:0.1.0 --format '{{json .Manifest}}' | jq -r .digest)"
-gh attestation verify "oci://ghcr.io/pramodtkodag/dwarpal@$DIGEST" --repo PramodTKodag/dwarpal \
-  --cert-identity "https://github.com/PramodTKodag/dwarpal/.github/workflows/release.yml@refs/tags/v0.1.0"
-printf 'DWARPAL_IMAGE=ghcr.io/pramodtkodag/dwarpal:0.1.0@%s\n' "$DIGEST" | sudo tee /opt/dwarpal/.env
-sudo docker compose pull
+printf '%s\n' "$DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$' \
+  && gh attestation verify "oci://ghcr.io/pramodtkodag/dwarpal@$DIGEST" --repo PramodTKodag/dwarpal \
+       --cert-identity "https://github.com/PramodTKodag/dwarpal/.github/workflows/release.yml@refs/tags/v0.1.0" \
+  && printf 'DWARPAL_IMAGE=ghcr.io/pramodtkodag/dwarpal:0.1.0@%s\n' "$DIGEST" | sudo tee /opt/dwarpal/.env \
+  && sudo docker compose pull
 ```
 
-The digest pins exactly the image you verified; tags can move.
+Expected: `gh` prints `✓ Verification succeeded!`, `tee` echoes the `DWARPAL_IMAGE=…@sha256:…` line, and `pull` finishes. If `gh` prints an error, stop: do not create `.env` by hand. The digest pins exactly the image you verified; tags can move.
 
 `compose.yaml` reads the image name from `DWARPAL_IMAGE`. The `.env` file next to `compose.yaml` holds it; Compose loads that file on every command, so `run`, `up` and `pull` all use the same image. The file holds no secret.
 
 - `tee` replaces the whole file. If you already keep other settings in `.env`, edit the `DWARPAL_IMAGE` line instead.
 - Without `DWARPAL_IMAGE`, Compose falls back to the `:dev` tag, which is not published.
 - If another service on the host already uses port 4318, add `DWARPAL_PORT=<port>` to the same `.env`. The container still listens on 4318. Laptops must then send to the host port, so put that port in `public_url` (step 4).
+- Docker publishes the port on every interface and bypasses `ufw` and plain `iptables` INPUT rules, so a host firewall may not restrict it. To bind one interface, set `DWARPAL_PORT=<ip>:4318` (the value replaces the host part of the `ports` entry in `compose.yaml`). Restrict access at the network edge too.
 
 ### 3. TLS certificate
 
@@ -65,7 +67,7 @@ learn:
 ```
 
 - `data_dir` is the `dwarpal-data` volume. Dwarpal keeps `events.db` and `state.db` there with modes `0700`/`0600`, and refuses to start if they are group- or world-accessible.
-- `learn` thresholds decide when a repeated, human-approved call becomes a candidate rule. Keep `min_developers` at 3 or more for a real team: one developer alone should not be able to shape a team rule.
+- `learn` thresholds decide when a repeated, human-approved call becomes a suggestion (a candidate rule that passed every gate). Keep `min_developers` at 3 or more for a real team: one developer alone should not be able to shape a team rule.
 - To add your own deny rules, set `deny_list.extra_file`. The file is a YAML list of `rule` and `reason` pairs (for example `- rule: "Bash(terraform destroy:*)"` and `reason: "no destroys from the agent"`). Deny rules always win. Mount a dedicated read-only file for it with a Compose override, rather than putting it in `./tls/`. Create `compose.override.yaml` next to `compose.yaml`; Compose loads it automatically:
 
   ```yaml
@@ -91,7 +93,7 @@ The container runs as uid 65532 with a read-only root filesystem, no Linux capab
 
 ### Every command, through Compose
 
-Each command except the health check runs as a one-off container on the same volume. `serve` keeps running meanwhile; analysis jobs take a lock (`<data_dir>/jobs.lock`), so they never run in parallel.
+Each command except the health check runs as a one-off container on the same volume. `serve` keeps running meanwhile; analysis jobs take a lock (`<data_dir>/jobs.lock`), so they never run in parallel. Run them from `/opt/dwarpal`. The table omits `sudo` for readability; on a Linux host where Docker needs root, put `sudo` in front of each `docker`.
 
 | Task | Command |
 |---|---|
@@ -109,7 +111,7 @@ Pass the same `--repos` (and `--company-file`, below) to `suggest`, `replay` and
 
 Export reads your repo checkouts and writes to a folder on the host. The output is private: folders are `0700` and files `0600`, because the company file can hold the ingest token. The default `--out` is `dwarpal-out`. In a container that path is on the read-only root filesystem, so always mount a folder and pass `--out`.
 
-On a Linux host the container writes as uid 65532. The folder you mount must be writable by that user and must not be group- or world-writable, so create it owned by uid 65532 with mode `0700`, then take the new export back:
+On a Linux host the container writes as uid 65532. The folder you mount must be writable by that user, and we recommend it is not group- or world-writable, so create it owned by uid 65532 with mode `0700`. That also means your own shell cannot list or read it: you need `sudo` for the parent folder, and to hand an export to yourself:
 
 ```sh
 # Linux only: let the container user (uid 65532) write the output folder.
@@ -120,11 +122,14 @@ sudo docker compose run --rm \
   -v ./dwarpal-out:/out \
   dwarpal export --repos /repos --out /out
 
-# Linux only: the export belongs to uid 65532 (folders 0700, files 0600), so make it yours to read and commit.
-sudo chown -R "$(id -u):$(id -g)" ./dwarpal-out/export-*
+# Linux only: ./dwarpal-out is owned by uid 65532 with mode 0700, so only root can expand the glob.
+# Root moves the exports into a folder of yours, then hands them over.
+install -d -m 0700 ~/dwarpal-exports
+sudo sh -c 'mv ./dwarpal-out/export-* "$1"' sh ~/dwarpal-exports
+sudo chown -R "$(id -u):$(id -g)" ~/dwarpal-exports
 ```
 
-Until you take it back, you need `sudo` to read it. Docker Desktop on macOS and Windows needs neither Linux step; there, a plain `mkdir -p dwarpal-out` is enough. On Linux, the checkouts folder must also be readable by uid 65532.
+The exports now sit in `~/dwarpal-exports/export-<timestamp>/`, owned by you, still with modes `0700`/`0600`. Docker Desktop on macOS and Windows needs neither Linux step; there, a plain `mkdir -p dwarpal-out` is enough. On Linux, the checkouts folder must also be readable by uid 65532.
 
 - `--repos` is a directory whose immediate children are git checkouts. Dwarpal matches each one to telemetry by the `origin` URL in its `.git/config`. It reads the file directly, so no `git` is needed in the image.
 - Each run writes a new folder, `dwarpal-out/export-<YYYYMMDDTHHMMSSZ>/`:
@@ -146,16 +151,25 @@ Until you take it back, you need `sudo` to read it. Docker Desktop on macOS and 
     dwarpal export --repos /repos --out /out --ingest-token-file /run/dwarpal/ingest.token
   ```
 
-  The token file must be readable by uid 65532 (the container user). Without `--ingest-token-file`, export warns that the company file has no `OTEL_EXPORTER_OTLP_HEADERS`.
+  Dwarpal only checks that the token file is a regular file it can read; it does not check the owner or mode. Inside the container that reader is uid 65532, so create the file owned by that user and readable by nobody else. Do not put the token on a command line or in your shell history: paste it when `read` prompts (nothing is echoed).
+
+  ```sh
+  sudo bash -c 'umask 077; read -rsp "Ingest token: " t; printf "%s\n" "$t" > /root/dwarpal-ingest.token'
+  sudo chown 65532:65532 /root/dwarpal-ingest.token
+  sudo chmod 0400 /root/dwarpal-ingest.token
+  ```
+
+  Without `--ingest-token-file`, export warns that the company file has no `OTEL_EXPORTER_OTLP_HEADERS`.
 - If laptops already get a managed-settings file, pass the current one read-only with `--company-file` (for example `-v /srv/mdm/managed-settings.json:/run/dwarpal/managed-settings.json:ro … --company-file /run/dwarpal/managed-settings.json`), to `suggest` and `replay` too. Without it, export warns and generates the company file from scratch, and shipping it replaces your other managed settings. Export also warns when that file sets `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`, `_HEADERS` or `_PROTOCOL`, which override the endpoint Dwarpal writes; remove them.
 - Exit codes:
   - 0: ok.
   - 1: error.
   - 2: replay did not pass, or over-broad rules were found. `export` refuses to run until the latest replay of the latest suggestion set passes; on a fresh install, with no suggestions yet, it also exits 2.
 - Ship the output by hand:
-  - Each `repos/<host>/<owner>/<repo>/.claude/settings.json` (for example `repos/github.com/acme/api/…`) goes in a PR to that repo.
+  - Each `repos/<host>/<owner>/<repo>/.claude/settings.json` (for example `repos/github.com/acme/api/…`) goes in a PR to that repo. Copy only that file into the repo.
   - `company/managed-settings.json` goes through MDM.
   - Read `report.md` first, including its warnings.
+- With `--ingest-token-file`, the company file holds the ingest token. It reaches every laptop, where the managed-settings file can be read by local users unless your MDM restricts it, and it is visible in your MDM console. The token is write-only, but treat the file as sensitive: never commit `company/` or the whole export folder, and never paste the company file into a ticket. If it leaks, run `token rotate` and ship the new file. `diff.patch` masks the token, but share it only with reviewers.
 
 ## Install without Docker
 
@@ -197,7 +211,9 @@ WantedBy=multi-user.target
 
 The TLS key must be readable by the user `dwarpal` (for example `sudo install -m 0600 -o dwarpal -g dwarpal tls.key /etc/dwarpal/tls/tls.key`).
 
-Run every other command as that user: `sudo -u dwarpal dwarpal <command> --config /etc/dwarpal/dwarpal.yaml`. For `export`, pass `--out` a folder that user can write (the default `dwarpal-out` lands in the current directory), and make sure that user can read the `--repos` checkouts.
+Start the unit first: `sudo systemctl enable --now dwarpal`. That creates `/var/lib/dwarpal`; `token create` fails before it exists. Until a token exists, ingest answers 401.
+
+Run every other command as the same user: `sudo -u dwarpal dwarpal <command> --config /etc/dwarpal/dwarpal.yaml`, for example `token create`. For `export`, pass `--out` a folder that user can write (the default `dwarpal-out` lands in the current directory), and make sure that user can read the `--repos` checkouts.
 
 ## TLS certificates
 
@@ -205,13 +221,13 @@ Dwarpal serves TLS itself, with TLS 1.2 or later. Plain HTTP is allowed only whe
 
 **Prefer your company's internal CA.**
 - Ask it for a server certificate whose subject alternative names include the host in `public_url`.
-- Add `localhost` or `127.0.0.1` as well. The container healthcheck connects over loopback and checks the certificate against `127.0.0.1`, then `localhost`, then the first DNS name in the certificate, so any one of them works.
+- `localhost` and `127.0.0.1` are optional. The container healthcheck connects over loopback and checks the certificate against `127.0.0.1`, then `localhost`, then the first DNS name in the certificate, so the public host alone works.
 - Make sure Claude Code on each laptop trusts that CA. Claude Code's [network documentation](https://code.claude.com/docs/en/network-config#ca-certificate-store) says it trusts the operating system's certificate store by default, but that depends on the install type and runtime version, so check it on your platforms. If it does not, set `NODE_EXTRA_CA_CERTS` to the CA file in the environment that launches Claude Code.
 
-**If you have no internal CA**, create a small one for Dwarpal with OpenSSL 3 or later. Keep the CA key out of `./tls/` and off the server once you're done.
+**If you have no internal CA**, create a small one for Dwarpal with OpenSSL 3 or later (`-noenc` needs it). The `/usr/bin/openssl` on macOS is LibreSSL and does not have `-noenc`; use Homebrew's OpenSSL 3, or replace `-noenc` with `-nodes`. Keep the CA key out of `./tls/` and off the server once you're done: store `ca.key` offline and protected (an encrypted disk or a password manager), because you need it only to sign new certificates.
 
 ```sh
-mkdir -p ~/dwarpal-ca && cd ~/dwarpal-ca
+mkdir -p -m 0700 ~/dwarpal-ca && cd ~/dwarpal-ca
 
 # 1. The CA (valid 5 years). Guard ca.key: whoever holds it can impersonate any host to laptops that trust ca.crt.
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -days 1825 \
@@ -359,20 +375,21 @@ sudo docker compose start dwarpal
    sudo git -C /opt/dwarpal checkout vX.Y.Z
    ```
 
-4. Verify the new image by digest and point `DWARPAL_IMAGE` at it, the same way as install step 2, with `X.Y.Z` (no `v`) in the image tag:
+4. Note the current pin (`cat /opt/dwarpal/.env`); you need it to roll back. Then verify the new image by digest and point `DWARPAL_IMAGE` at it, the same way as install step 2, with `X.Y.Z` (no `v`) in the image tag. Continue to step 5 only if the chain finishes and `gh` printed `✓ Verification succeeded!`:
 
    ```sh
    DIGEST="$(sudo docker buildx imagetools inspect ghcr.io/pramodtkodag/dwarpal:X.Y.Z --format '{{json .Manifest}}' | jq -r .digest)"
-   gh attestation verify "oci://ghcr.io/pramodtkodag/dwarpal@$DIGEST" --repo PramodTKodag/dwarpal \
-     --cert-identity "https://github.com/PramodTKodag/dwarpal/.github/workflows/release.yml@refs/tags/vX.Y.Z"
-   printf 'DWARPAL_IMAGE=ghcr.io/pramodtkodag/dwarpal:X.Y.Z@%s\n' "$DIGEST" | sudo tee /opt/dwarpal/.env
+   printf '%s\n' "$DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$' \
+     && gh attestation verify "oci://ghcr.io/pramodtkodag/dwarpal@$DIGEST" --repo PramodTKodag/dwarpal \
+          --cert-identity "https://github.com/PramodTKodag/dwarpal/.github/workflows/release.yml@refs/tags/vX.Y.Z" \
+     && printf 'DWARPAL_IMAGE=ghcr.io/pramodtkodag/dwarpal:X.Y.Z@%s\n' "$DIGEST" | sudo tee /opt/dwarpal/.env
    ```
 
    As in install step 2, `tee` replaces the whole file; edit the line instead if `.env` holds other settings such as `DWARPAL_PORT`.
 5. Run `cd /opt/dwarpal && sudo docker compose pull && sudo docker compose up -d --no-build`. Database migrations run at startup.
 6. Run `sudo docker compose run --rm dwarpal version`, `sudo docker compose ps` and `sudo docker compose exec dwarpal /dwarpal healthcheck`. The service should be `(healthy)`, and the health check should exit 0.
 
-Migrations are forward-only. To roll back, restore the backup taken before the upgrade and run the old tag.
+Migrations are forward-only. To roll back, restore the backup taken before the upgrade, check out the old tag in `/opt/dwarpal` (`sudo git -C /opt/dwarpal checkout vOLD`), put the old `DWARPAL_IMAGE` line (with its digest) back in `/opt/dwarpal/.env`, then run `sudo docker compose up -d --no-build`.
 
 ## Retention
 
@@ -418,7 +435,8 @@ gh attestation verify "oci://ghcr.io/pramodtkodag/dwarpal:$VERSION" --repo Pramo
 Expected:
 1. `Verified OK`.
 2. `dwarpal_<version>_linux_amd64.tar.gz: OK`.
-3–4. `✓ Verification succeeded!`.
+3. `✓ Verification succeeded!`.
+4. `✓ Verification succeeded!`.
 
 Stop if any check fails. To install the image you verified, pin its digest as in [install step 2](#2-use-the-published-verified-image).
 
@@ -429,7 +447,9 @@ The release workflow has three jobs, run in order: `test`, then `image`, then `b
 If `binaries` fails after `image` pushed the image:
 
 1. Open the failed run on the Actions tab and choose "Re-run failed jobs". Do not re-run all jobs: that would build and push the image again.
-2. If the failed run already uploaded some assets, there is a partial GitHub release for the tag. Delete that release first (the tag stays), with the owner's say-so: `gh release delete vX.Y.Z --repo PramodTKodag/dwarpal`. Then re-run the failed jobs.
+2. If the failed run already uploaded some assets, there is a partial GitHub release for the tag. Delete that release first (the tag stays), and only after confirming no consumer has pinned it: `gh release delete vX.Y.Z --repo PramodTKodag/dwarpal`. Then re-run the failed jobs.
 3. Archives are not reproducible across reruns, so the new `checksums.txt`, archives and SBOMs differ from any partial upload. Tell anyone who downloaded files from the partial release to fetch them again and verify.
+
+If the `image` job fails after pushing but before or during "Attest image", re-running it pushes the image again and may produce a new digest. Check which digest the release should carry, verify it with `gh attestation verify`, and tell consumers who pinned the earlier digest.
 
 The BuildKit and SBOM-generator images in `release.yml` are pinned by digest, and Dependabot does not update them. Refresh them by hand with `docker buildx imagetools inspect moby/buildkit:buildx-stable-1` and `docker buildx imagetools inspect docker/buildkit-syft-scanner:stable-1`, then update the digests in the workflow through a pull request.
