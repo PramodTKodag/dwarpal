@@ -184,7 +184,10 @@ func TestRenderReportEscapesCallDerivedText(t *testing.T) {
 			PromptsByTool: map[string]int{"T\u2066": 1},
 		},
 	}
-	rep := replay.Report{Stale: []rules.ScopedRule{companyAllow("ls\u200b *")}}
+	hostileBehavior := companyAllow("cat *")
+	hostileBehavior.Behavior = "allow\x1b[2J"
+	set.Suggestions = append(set.Suggestions, learn.Suggestion{ID: "cccccccccccc", Rule: hostileBehavior})
+	rep := replay.Report{Stale: []rules.ScopedRule{companyAllow("ls\u200b *"), hostileBehavior}}
 	got := RenderReport(set, rep, []string{"x\x1b[31m", "two\nlines"})
 
 	for _, r := range string(got) {
@@ -199,6 +202,8 @@ func TestRenderReportEscapesCallDerivedText(t *testing.T) {
 		"- New tools: `" + `mcp__x\u001b]0;title\u0007` + "`\n",
 		"- Human-approved prompts by tool: `" + `T\u2066` + "` 1\n",
 		"- company allow `" + `Bash(ls\u200b *)` + "`\n",
+		"| cccccccccccc | company | " + `allow\u001b[2J` + " | `Bash(cat *)` |",
+		"- company " + `allow\u001b[2J` + " `Bash(cat *)`\n",
 		"- " + `x\u001b[31m` + "\n",
 		"- " + `two\u000alines` + "\n",
 	}

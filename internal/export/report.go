@@ -59,7 +59,7 @@ func writeRuleList(b *bytes.Buffer, title string, rs []rules.ScopedRule) {
 	}
 	fmt.Fprintf(b, "\n%s:\n\n", title)
 	for _, r := range rs {
-		fmt.Fprintf(b, "- %s %s %s\n", scopeLabel(r.Scope), r.Behavior, codeSpan(r.Rule.String()))
+		fmt.Fprintf(b, "- %s %s %s\n", scopeLabel(r.Scope), safeText(string(r.Behavior)), codeSpan(r.Rule.String()))
 	}
 }
 
@@ -73,7 +73,7 @@ func writeSuggestions(b *bytes.Buffer, suggestions []learn.Suggestion) {
 	b.WriteString("|---|---|---|---|---|---|---|---|\n")
 	for _, s := range suggestions {
 		fmt.Fprintf(b, "| %s | %s | %s | %s | %d | %d | %d | %d |\n",
-			tableCell(s.ID), escapePipes(scopeLabel(s.Rule.Scope)), s.Rule.Behavior, tableCodeSpan(s.Rule.Rule.String()),
+			tableCell(s.ID), escapePipes(scopeLabel(s.Rule.Scope)), tableCell(string(s.Rule.Behavior)), tableCodeSpan(s.Rule.Rule.String()),
 			s.Evidence.Calls, s.Evidence.Developers, s.Evidence.Repos, s.Evidence.PopupsRemoved)
 	}
 }

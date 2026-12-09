@@ -8,6 +8,8 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf16"
 
 	"github.com/PramodTKodag/dwarpal/internal/rules"
 )
@@ -241,7 +243,11 @@ func writeIndent(buf *bytes.Buffer, depth int) {
 	}
 }
 
-// writeString writes s as a JSON string without HTML escaping, so "<" stays readable.
+// writeString writes s as a JSON string without HTML escaping, so "<" stays readable. Every rune
+// that is not graphic (C1 controls, zero-width, bidi and other format runes, private use) is
+// written as a \uXXXX escape, as a UTF-16 surrogate pair above the basic plane: the JSON value
+// is the same, but a reviewer reading the file or diff.patch sees the rune instead of text that
+// is hidden or reordered.
 func writeString(buf *bytes.Buffer, s string) error {
 	var tmp bytes.Buffer
 	enc := json.NewEncoder(&tmp)
@@ -249,7 +255,17 @@ func writeString(buf *bytes.Buffer, s string) error {
 	if err := enc.Encode(s); err != nil {
 		return fmt.Errorf("encode settings string: %w", err)
 	}
-	buf.Write(bytes.TrimSuffix(tmp.Bytes(), []byte("\n")))
+	// The encoder already escaped quotes, backslashes and C0 controls and replaced invalid
+	// UTF-8, so every rune left is either graphic or safe to escape on its own.
+	for _, r := range string(bytes.TrimSuffix(tmp.Bytes(), []byte("\n"))) {
+		if unicode.IsGraphic(r) {
+			buf.WriteRune(r)
+			continue
+		}
+		for _, unit := range utf16.Encode([]rune{r}) {
+			fmt.Fprintf(buf, `\u%04x`, unit)
+		}
+	}
 	return nil
 }
 

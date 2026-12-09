@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -355,4 +356,40 @@ func permissionLists(t *testing.T, data []byte) map[string][]string {
 		lists[key] = list
 	}
 	return lists
+}
+
+// Settings files and diff.patch are read in terminals and editors. A rune that is invisible or
+// reorders text (bidi controls, zero-width and other format runes, C1 controls) must be written
+// as a JSON escape: the same JSON value, but visible to a reviewer.
+func TestMergeSettingsEscapesHiddenRunes(t *testing.T) {
+	existing := []byte("{\"note\":\"a\u200bb\",\"x\u0085\":1}")
+	add := rules.Set{Allow: []rules.Rule{bash("a\u202e b *"), bash("tag\U000E0041 *")}}
+	got, err := MergeSettings(existing, add)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range string(got) {
+		if r != '\n' && !unicode.IsGraphic(r) {
+			t.Fatalf("output holds raw rune %U:\n%q", r, got)
+		}
+	}
+	want := "{\n  \"note\": \"a\\u200bb\",\n  \"x\\u0085\": 1,\n  \"permissions\": {\n    \"allow\": [\n" +
+		"      \"Bash(a\\u202e b *)\",\n      \"Bash(tag\\udb40\\udc41 *)\"\n    ]\n  }\n}\n"
+	if string(got) != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	read, err := rules.FromSettingsJSON(got)
+	if err != nil {
+		t.Fatalf("output does not re-parse: %v", err)
+	}
+	if diff := cmp.Diff(add.Allow, read.Allow); diff != "" {
+		t.Errorf("escaped rules read back differently (-want +got):\n%s", diff)
+	}
+	again, err := MergeSettings(got, add)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(again, got) {
+		t.Fatalf("re-run not byte-identical:\n%s", again)
+	}
 }
