@@ -23,7 +23,8 @@ var ErrReplayNotPassed = errors.New("latest replay of the current suggestion set
 
 // warnNoCompanyFile is shown when export builds the company file without --company-file.
 const warnNoCompanyFile = "No --company-file given: the company file was generated from scratch; " +
-	"deploying it replaces any existing managed settings."
+	"deploying it replaces any existing managed settings. Without it, Dwarpal cannot detect rules " +
+	"a human removed from the company file."
 
 // replayedSet returns the latest suggestion set and its ID once the latest replay of that set
 // passed. It fails closed: no set, a set never replayed, or a failed latest replay all return
@@ -57,40 +58,42 @@ func requirePassedReplay(ctx context.Context, st *store.Store, setID int64) erro
 	return nil
 }
 
-// exportPlan is what one export writes, decided before any file is read or rendered.
+// exportPlan is what one export writes, decided before any output is rendered.
+//
+// warnings are Markdown for report.md: call-derived values are code spans but NOT escaped.
+// RenderReport escapes them; anything printing them to a terminal (Task 12) must escape too.
 type exportPlan struct {
+	existing  rules.Layers        // the company file and repo files as read; replay's current layers
 	write     rules.Layers        // suggestion rules going into files: company + discovered repos
 	proposed  rules.Layers        // existing + write + effective deny list; what the fresh replay checks
 	exported  rules.Layers        // write minus rules already in the files; recorded in state.db
 	reported  learn.SuggestionSet // the set with only the suggestions in write; what report.md lists
 	checkouts map[string]string   // normalized repo → checkout path
-	warnings  []string            // for report.md and stdout; call-derived values are code spans
+	warnings  []string            // unescaped Markdown; see above
 }
 
-// planExport decides which suggestions an export writes. It drops human-removed rules and rules
-// for repos with no local checkout, with one warning per removed rule and per repo, and warns
-// when no company file was given. Deny entries go only into proposed: the config governs them,
-// so they are never recorded as exported. Every written rule must read back as itself from the
-// settings file (rules.Parse of its text), or the plan is refused with a count only.
+// planExport decides which suggestions an export writes. It drops a suggestion that learn's
+// human-removed gate blocks (learn.RemovedByHuman), so a set made before a removal was visible
+// cannot bring the rule back, and drops rules for repos with no local checkout. Each dropped
+// suggestion and each such repo gets one warning, and a missing company file gets one too.
+// Deny entries go only into proposed: the config governs them, so they are never recorded as
+// exported. Every written rule must read back as itself from the settings file (rules.Parse of
+// its text), or the plan is refused with a count only.
 func planExport(set learn.SuggestionSet, existing rules.Layers, checkouts map[string]string,
 	humanRemoved []rules.ScopedRule, deny []denylist.Entry, companyFile string,
 ) (exportPlan, error) {
-	p := exportPlan{checkouts: checkouts, reported: set}
+	p := exportPlan{existing: existing, checkouts: checkouts, reported: set}
 	p.reported.Suggestions = nil
-	removed := map[rules.ScopedRule]bool{}
-	for _, r := range humanRemoved {
-		removed[r] = true
-		p.warnings = append(p.warnings, fmt.Sprintf(
-			"%s was removed by a human after an earlier export; Dwarpal does not add it again.", ruleLabel(r)))
-	}
 	present := map[rules.ScopedRule]bool{}
 	for _, r := range existing.Rules() {
 		present[r] = true
 	}
+	var dropped []rules.ScopedRule
 	undiscovered := map[string]bool{}
 	for _, s := range set.Suggestions {
 		r := s.Rule
-		if removed[r] {
+		if learn.RemovedByHuman(humanRemoved, r) {
+			dropped = append(dropped, r)
 			continue
 		}
 		if _, ok := checkouts[r.Scope.Repo]; r.Scope.Kind == rules.ScopeRepo && !ok {
@@ -103,18 +106,31 @@ func planExport(set learn.SuggestionSet, existing rules.Layers, checkouts map[st
 			p.exported = p.exported.Add(r)
 		}
 	}
-	for _, repo := range slices.Sorted(maps.Keys(undiscovered)) {
-		p.warnings = append(p.warnings, fmt.Sprintf(
-			"Repo %s has suggestions but no checkout under --repos; its rules were not exported.", export.CodeSpan(repo)))
-	}
-	if companyFile == "" {
-		p.warnings = append(p.warnings, warnNoCompanyFile)
-	}
+	p.warnings = planWarnings(dropped, slices.Sorted(maps.Keys(undiscovered)), companyFile)
 	if err := requireCanonical(p.write); err != nil {
 		return exportPlan{}, err
 	}
 	p.proposed = withDenyList(applyLayers(existing, p.write), deny)
 	return p, nil
+}
+
+// planWarnings lists, in order: suggestions dropped as human-removed (rules.CompareScoped
+// order), repos with suggestions but no checkout (sorted), and a missing company file.
+func planWarnings(dropped []rules.ScopedRule, undiscovered []string, companyFile string) []string {
+	var warnings []string
+	slices.SortFunc(dropped, rules.CompareScoped)
+	for _, r := range slices.Compact(dropped) {
+		warnings = append(warnings, fmt.Sprintf("%s was not exported: a human removed the same rule after an "+
+			"earlier export, and Dwarpal does not add it again.", ruleLabel(r)))
+	}
+	for _, repo := range undiscovered {
+		warnings = append(warnings, fmt.Sprintf(
+			"Repo %s has suggestions but no checkout under --repos; its rules were not exported.", export.CodeSpan(repo)))
+	}
+	if companyFile == "" {
+		warnings = append(warnings, warnNoCompanyFile)
+	}
+	return warnings
 }
 
 // requireCanonical refuses rules whose text does not parse back to the same rule, so the file
@@ -140,12 +156,13 @@ func applyLayers(base, add rules.Layers) rules.Layers {
 	return base
 }
 
-// freshReplay replays the current window against exactly the rules the plan writes. A rejected
-// call that those rules would now allow (history that turned over-broad since dwarpal replay)
-// returns ErrReplayNotPassed; the error carries counts only.
-func freshReplay(ctx context.Context, st *store.Store, cfg config.Config, now time.Time, existing rules.Layers, p exportPlan) (replay.Report, error) {
+// freshReplay replays the current window against exactly the rules the plan writes, with the
+// plan's own existing layers as current. A rejected call that those rules would now allow
+// (history that turned over-broad since dwarpal replay) returns ErrReplayNotPassed; the error
+// carries counts only.
+func freshReplay(ctx context.Context, st *store.Store, cfg config.Config, now time.Time, p exportPlan) (replay.Report, error) {
 	since := now.AddDate(0, 0, -cfg.Learn.WindowDays)
-	rep, err := replay.Run(st.CallsSince(ctx, since), existing, p.proposed)
+	rep, err := replay.Run(st.CallsSince(ctx, since), p.existing, p.proposed)
 	if err != nil {
 		return replay.Report{}, err
 	}

@@ -134,11 +134,14 @@ func TestPlanExport(t *testing.T) {
 	if diff := cmp.Diff(checkouts, p.checkouts); diff != "" {
 		t.Errorf("checkouts (-want +got):\n%s", diff)
 	}
+	if diff := cmp.Diff(existing.Rules(), p.existing.Rules()); diff != "" {
+		t.Errorf("existing (-want +got):\n%s", diff)
+	}
+	// Only the removal this export drops is warned about; git push is not in the set.
 	wantWarnings := []string{
-		"Rule company allow `Bash(git push *)` was removed by a human after an earlier export; Dwarpal does not add it again.",
-		"Rule repo `github.com/acme/frontend` allow `Bash(npm run lint *)` was removed by a human after an earlier export; Dwarpal does not add it again.",
+		"Rule repo `github.com/acme/frontend` allow `Bash(npm run lint *)` was not exported: a human removed the same rule after an earlier export, and Dwarpal does not add it again.",
 		"Repo `github.com/acme/backend` has suggestions but no checkout under --repos; its rules were not exported.",
-		"No --company-file given: the company file was generated from scratch; deploying it replaces any existing managed settings.",
+		"No --company-file given: the company file was generated from scratch; deploying it replaces any existing managed settings. Without it, Dwarpal cannot detect rules a human removed from the company file.",
 	}
 	if diff := cmp.Diff(wantWarnings, p.warnings); diff != "" {
 		t.Errorf("warnings (-want +got):\n%s", diff)
@@ -153,6 +156,46 @@ func TestPlanExportWithCompanyFileOmitsScratchWarning(t *testing.T) {
 	}
 	if len(p.warnings) != 0 {
 		t.Errorf("warnings = %q, want none", p.warnings)
+	}
+}
+
+// A set made before a removal was visible must not bring the rule back in a broader form. The
+// planner blocks what learn blocks: the same scope and rule in any behavior, and a company rule
+// whose text a human removed from any repo file.
+func TestPlanExportDropsRulesLearnWouldBlock(t *testing.T) {
+	lint := "npm run lint *"
+	askLint := repoAllow(frontendRepo, lint)
+	askLint.Behavior = rules.Ask
+	checkouts := map[string]string{frontendRepo: "/repos/frontend", backendRepo: "/repos/backend"}
+	tests := []struct {
+		name      string
+		removed   rules.ScopedRule
+		suggested rules.ScopedRule
+		dropped   bool
+	}{
+		{"repo removal blocks the promoted company rule", repoAllow(frontendRepo, lint), companyAllow(lint), true},
+		{"removed ask blocks a broader allow", askLint, repoAllow(frontendRepo, lint), true},
+		{"removal in one repo leaves another repo alone", repoAllow(frontendRepo, lint), repoAllow(backendRepo, lint), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			set := learnSet(suggestion("s1", tt.suggested))
+			existing := layers(repoAllow(frontendRepo, "npm test *"))
+			p, err := planExport(set, existing, checkouts, []rules.ScopedRule{tt.removed}, nil, "company.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			written := slices.Contains(p.write.Rules(), tt.suggested)
+			if written == tt.dropped {
+				t.Fatalf("write = %v; want %v dropped = %v", p.write.Rules(), tt.suggested, tt.dropped)
+			}
+			if recorded := slices.Contains(p.exported.Rules(), tt.suggested); recorded == tt.dropped {
+				t.Errorf("exported = %v; want %v dropped = %v", p.exported.Rules(), tt.suggested, tt.dropped)
+			}
+			if warned := hasWarning(p.warnings, "a human removed the same rule"); warned != tt.dropped {
+				t.Errorf("warnings = %q; want a removal warning = %v", p.warnings, tt.dropped)
+			}
+		})
 	}
 }
 
@@ -183,13 +226,13 @@ func TestPlanExportWarnsOncePerUndiscoveredRepo(t *testing.T) {
 func TestPlanExportFencesCallDerivedText(t *testing.T) {
 	repo := "github.com/acme/[x](https:"
 	removed := companyAllow("echo `[x](https://evil.example)`")
-	set := learnSet(suggestion("r1", repoAllow(repo, "make *")))
+	set := learnSet(suggestion("c1", removed), suggestion("r1", repoAllow(repo, "make *")))
 	p, err := planExport(set, rules.Layers{}, nil, []rules.ScopedRule{removed}, nil, "company.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
-		"Rule company allow `` Bash(echo `[x](https://evil.example)`) `` was removed by a human after an earlier export; Dwarpal does not add it again.",
+		"Rule company allow `` Bash(echo `[x](https://evil.example)`) `` was not exported: a human removed the same rule after an earlier export, and Dwarpal does not add it again.",
 		"Repo `github.com/acme/[x](https:` has suggestions but no checkout under --repos; its rules were not exported.",
 	}
 	if diff := cmp.Diff(want, p.warnings); diff != "" {
@@ -222,7 +265,7 @@ func TestPlanExportRefusesNonCanonicalRules(t *testing.T) {
 }
 
 func TestFreshReplay(t *testing.T) {
-	plan := func(t *testing.T) (rules.Layers, exportPlan) {
+	plan := func(t *testing.T) exportPlan {
 		t.Helper()
 		existing := layers(repoAllow(frontendRepo, "make build *"))
 		set := learnSet(suggestion("f1", repoAllow(frontendRepo, "npm test *")))
@@ -230,14 +273,14 @@ func TestFreshReplay(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return existing, p
+		return p
 	}
 
 	t.Run("passes", func(t *testing.T) {
 		st, cfg := jobFixture(t)
 		upsert(t, st, approvedBash("toolu_a", "u1", frontendRepo, "npm test --ci"))
-		existing, p := plan(t)
-		rep, err := freshReplay(t.Context(), st, cfg, jobNow, existing, p)
+		p := plan(t)
+		rep, err := freshReplay(t.Context(), st, cfg, jobNow, p)
 		if err != nil {
 			t.Fatalf("freshReplay: %v", err)
 		}
@@ -249,8 +292,8 @@ func TestFreshReplay(t *testing.T) {
 	t.Run("history turned over-broad after replay", func(t *testing.T) {
 		st, cfg := jobFixture(t)
 		upsert(t, st, rejectedBash("toolu_r", "u1", frontendRepo, "npm test --watch"))
-		existing, p := plan(t)
-		_, err := freshReplay(t.Context(), st, cfg, jobNow, existing, p)
+		p := plan(t)
+		_, err := freshReplay(t.Context(), st, cfg, jobNow, p)
 		if !errors.Is(err, ErrReplayNotPassed) {
 			t.Fatalf("err = %v, want ErrReplayNotPassed", err)
 		}
@@ -264,8 +307,8 @@ func TestFreshReplay(t *testing.T) {
 		old := rejectedBash("toolu_old", "u1", frontendRepo, "npm test --watch")
 		old.OccurredAt = jobNow.AddDate(0, 0, -cfg.Learn.WindowDays).Add(-time.Hour)
 		upsert(t, st, old)
-		existing, p := plan(t)
-		if _, err := freshReplay(t.Context(), st, cfg, jobNow, existing, p); err != nil {
+		p := plan(t)
+		if _, err := freshReplay(t.Context(), st, cfg, jobNow, p); err != nil {
 			t.Fatalf("freshReplay: %v", err)
 		}
 	})

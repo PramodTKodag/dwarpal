@@ -98,7 +98,7 @@ func TestExportHistoryRemembersRemovalAcrossExports(t *testing.T) {
 	if slices.Contains(p.write.Rules(), r) || slices.Contains(p.exported.Rules(), r) {
 		t.Errorf("export #4 would re-add %v: write %v, exported %v", r, p.write.Rules(), p.exported.Rules())
 	}
-	if !hasWarning(p.warnings, "`Bash(npm run lint *)` was removed by a human") {
+	if !hasWarning(p.warnings, "`Bash(npm run lint *)` was not exported: a human removed the same rule") {
 		t.Errorf("no human-removed warning in %q", p.warnings)
 	}
 }

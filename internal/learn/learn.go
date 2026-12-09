@@ -79,7 +79,7 @@ func Learn(calls iter.Seq2[toolcall.Call, error], p Params) (SuggestionSet, erro
 	denies := denyChecks(p)
 	var passed []candidate
 	for _, cand := range candidates(all, p) {
-		if !enoughEvidence(all, cand, p) || inExisting(p.Existing, cand.rule) || humanRemoved(p.HumanRemoved, cand.rule) {
+		if !enoughEvidence(all, cand, p) || inExisting(p.Existing, cand.rule) || RemovedByHuman(p.HumanRemoved, cand.rule) {
 			continue
 		}
 		if anyAllowed(cand.rule, rejected) {
@@ -240,7 +240,14 @@ func inExisting(l rules.Layers, sr rules.ScopedRule) bool {
 	return sr.Scope.Kind == rules.ScopeRepo && has(l.Repos[sr.Scope.Repo])
 }
 
-// humanRemoved is gate 4: a rule a human removed after export is never suggested again.
+// RemovedByHuman is gate 4: a rule a human removed after export is never suggested or exported
+// again. sr is blocked when a removed rule has the same scope and rule in any behavior, or when
+// sr is company-wide and a human removed its rule from any repo file.
+func RemovedByHuman(removed []rules.ScopedRule, sr rules.ScopedRule) bool {
+	return humanRemoved(removed, sr) || (sr.Scope.Kind == rules.ScopeCompany && removedInAnyRepo(removed, sr.Rule))
+}
+
+// humanRemoved reports whether a human removed sr's rule from sr's scope, in any behavior.
 func humanRemoved(removed []rules.ScopedRule, sr rules.ScopedRule) bool {
 	return slices.ContainsFunc(removed, func(r rules.ScopedRule) bool { return r.Scope == sr.Scope && r.Rule == sr.Rule })
 }
