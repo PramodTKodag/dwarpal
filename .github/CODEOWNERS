@@ -6,8 +6,5 @@
 /internal/archtest/       @PramodTKodag
 /.github/                 @PramodTKodag
 /docs/adr/                @PramodTKodag
-/Makefile                 @PramodTKodag
-/GNUmakefile              @PramodTKodag
-/makefile                 @PramodTKodag
 /.githooks/               @PramodTKodag
 /.claude/settings.json    @PramodTKodag
