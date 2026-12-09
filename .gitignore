@@ -17,6 +17,8 @@ coverage.*
 .env.*
 *.pem
 *.key
+/tls/
+/tls-ca/
 
 # Go workspace
 go.work
