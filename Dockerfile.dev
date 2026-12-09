@@ -11,6 +11,9 @@
 # IN_DEV_CONTAINER=1 tells the Makefile to run tools directly instead of starting another container.
 # `make dev-build` runs air once, from .air.toml.
 # Pins: golangci-lint and govulncheck match .github/workflows/ci.yml; Go image digest matches Dockerfile.
+# goreleaser v2.20.5 matches .goreleaser.yaml; actionlint 1.7.12 and syft v1.57.2 are pinned here only.
+# `make release-check`, `make release-snapshot` and `make actionlint` use them. Signing is skipped
+# locally, so cosign is not installed.
 
 FROM golang:1.26@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62
 
@@ -38,6 +41,39 @@ RUN set -eu; \
     tar -xzf /tmp/gl.tgz -C /tmp "${dir}/golangci-lint"; \
     install -m 0755 "/tmp/${dir}/golangci-lint" /usr/local/bin/golangci-lint; \
     rm -rf /tmp/gl.tgz "/tmp/${dir}"
+
+# goreleaser, actionlint and syft (the SBOM generator goreleaser calls): official release binaries,
+# each verified against the SHA-256 published in that release's checksums file (goreleaser
+# checksums.txt, actionlint_1.7.12_checksums.txt, syft_1.57.2_checksums.txt).
+ARG GORELEASER_VERSION=2.20.5
+ARG GORELEASER_SHA256_AMD64=ec0820f23721d75a7ab89286ef21d5bcc4693c499c8a4e2872de34bc7289fa7f
+ARG GORELEASER_SHA256_ARM64=c2abfb9d843cf9883274678ad169633c3c27889c531d72c814241b1032026eb3
+ARG ACTIONLINT_VERSION=1.7.12
+ARG ACTIONLINT_SHA256_AMD64=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+ARG ACTIONLINT_SHA256_ARM64=325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6
+ARG SYFT_VERSION=1.57.2
+ARG SYFT_SHA256_AMD64=ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
+ARG SYFT_SHA256_ARM64=8efe605309c98798e1ee0cffdcf8c05ca26819b4cd44c0b03650f1e963e9bdb6
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) gr_sha="$GORELEASER_SHA256_AMD64"; gr_arch=x86_64; al_sha="$ACTIONLINT_SHA256_AMD64"; sy_sha="$SYFT_SHA256_AMD64" ;; \
+      arm64) gr_sha="$GORELEASER_SHA256_ARM64"; gr_arch=arm64; al_sha="$ACTIONLINT_SHA256_ARM64"; sy_sha="$SYFT_SHA256_ARM64" ;; \
+      *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    dir="$(mktemp -d)"; \
+    curl -fsSL -o "$dir/gr.tgz" "https://github.com/goreleaser/goreleaser/releases/download/v${GORELEASER_VERSION}/goreleaser_Linux_${gr_arch}.tar.gz"; \
+    echo "${gr_sha}  $dir/gr.tgz" | sha256sum -c -; \
+    tar -xzf "$dir/gr.tgz" -C "$dir" goreleaser; \
+    install -m 0755 "$dir/goreleaser" /usr/local/bin/goreleaser; \
+    curl -fsSL -o "$dir/al.tgz" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_${TARGETARCH}.tar.gz"; \
+    echo "${al_sha}  $dir/al.tgz" | sha256sum -c -; \
+    tar -xzf "$dir/al.tgz" -C "$dir" actionlint; \
+    install -m 0755 "$dir/actionlint" /usr/local/bin/actionlint; \
+    curl -fsSL -o "$dir/sy.tgz" "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_${TARGETARCH}.tar.gz"; \
+    echo "${sy_sha}  $dir/sy.tgz" | sha256sum -c -; \
+    tar -xzf "$dir/sy.tgz" -C "$dir" syft; \
+    install -m 0755 "$dir/syft" /usr/local/bin/syft; \
+    rm -rf "$dir"
 
 # govulncheck and air, built from source at exact versions (module-verified by the Go checksum DB).
 RUN GOBIN=/usr/local/bin go install golang.org/x/vuln/cmd/govulncheck@v1.10.0 \

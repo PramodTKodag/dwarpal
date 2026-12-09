@@ -1,4 +1,4 @@
-# Guard file (ADR 0017). `make check` is the single verify command for humans, agents and CI.
+# `make check` is the single verify command for humans, agents and CI (ADR 0017).
 #
 # On a dev machine every tool target re-runs itself inside the dev container (Dockerfile.dev), so
 # nothing but Docker is needed on the host. Inside the container, and on CI, the same targets run
@@ -14,6 +14,9 @@ MAKEFLAGS += --warn-undefined-variables --no-builtin-rules
 GO            ?= go
 GOLANGCI_LINT ?= golangci-lint
 GOVULNCHECK   ?= govulncheck
+GORELEASER    ?= goreleaser
+SYFT          ?= syft
+ACTIONLINT    ?= actionlint
 BIN           ?= bin/dwarpal
 FUZZTIME      ?= 30s
 # PKG is operator input: space-separated package patterns for test, race and fuzz. Each word is
@@ -54,7 +57,7 @@ WRAP            := $(if $(or $(IN_DEV_CONTAINER),$(CI),$(filter off,$(DEV_CONTAI
 DOCKER_RUN      := $(DOCKER) run --rm --init $(DEV_TTY) --user $(DEV_UID):$(DEV_GID) \
 	--mount "type=bind,src=$(CURDIR),dst=/work" --mount type=volume,src=$(DEV_CACHE),dst=/cache \
 	-w /work $(DOCKER_RUN_OPTS)
-CONTAINER_TARGETS := check fmt-check lint test race build vuln fuzz hooks dev-build deps
+CONTAINER_TARGETS := check fmt-check lint test race build vuln fuzz hooks dev-build deps release-check release-snapshot actionlint
 
 .PHONY: help $(CONTAINER_TARGETS) docker-build docker-e2e dev-image dev-shell dev-image-clean dev-cache-clean
 
@@ -128,6 +131,19 @@ deps:
 		echo "go get $$m"; $(DEPS_GOPATH) CGO_ENABLED=0 $(GO) get "$$m" || exit 1; \
 	done
 	$(DEPS_GOPATH) CGO_ENABLED=0 $(GO) mod tidy
+
+## release-check: (container) goreleaser check; validates .goreleaser.yaml (not part of check)
+release-check:
+	$(GORELEASER) check
+
+## release-snapshot: (container) goreleaser snapshot build into dist/: archives, SBOMs, checksums; no publish, sign or announce (not part of check)
+release-snapshot:
+	$(SYFT) --version
+	$(GORELEASER) release --snapshot --clean --skip=publish,sign,announce
+
+## actionlint: (container) lint .github/workflows/*.yml (not part of check)
+actionlint:
+	$(ACTIONLINT) .github/workflows/*.yml
 
 endif
 
