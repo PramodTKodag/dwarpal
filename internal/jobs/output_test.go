@@ -225,6 +225,44 @@ func TestWriteExportMidwayFailureLeavesNothingBehind(t *testing.T) {
 	requireOutEntries(t, out)
 }
 
+// Two names that differ only in case are one file on a case-insensitive filesystem (APFS,
+// NTFS). The second write must fail, not silently replace the first file's content.
+func TestWriteExportRefusesNamesThatCollideOnThisFilesystem(t *testing.T) {
+	probe := t.TempDir()
+	if err := os.WriteFile(filepath.Join(probe, "x"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(probe, "X")); errors.Is(err, os.ErrNotExist) {
+		t.Skip("the temp filesystem is case-sensitive")
+	}
+	out := filepath.Join(probe, "o")
+	_, err := writeExport(out, outputTime, map[string][]byte{
+		"repos/github.com/acme/Web/.claude/settings.json": []byte("upper"),
+		"repos/github.com/acme/web/.claude/settings.json": []byte("lower"),
+	})
+	if err == nil {
+		t.Fatal("writeExport merged two files whose names collide on this filesystem")
+	}
+	if strings.Contains(err.Error(), out) || strings.Contains(err.Error(), "acme") {
+		t.Errorf("error leaks a path: %v", err)
+	}
+	requireOutEntries(t, out)
+}
+
+// writeNewFile is what makes the collision above fail; this runs on any filesystem.
+func TestWriteNewFileRefusesAnExistingFile(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "settings.json")
+	if err := writeNewFile(dest, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeNewFile(dest, []byte("second")); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("err = %v, want os.ErrExist", err)
+	}
+	if got := readTree(t, filepath.Dir(dest))["settings.json"]; got != "first" {
+		t.Errorf("existing file overwritten: %q", got)
+	}
+}
+
 func TestWriteExportDoesNotLeakContentInErrors(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "o")
 	_, err := writeExport(out, outputTime, map[string][]byte{"a": []byte("SECRET-TOKEN"), "a/b": []byte("SECRET-TOKEN")})
