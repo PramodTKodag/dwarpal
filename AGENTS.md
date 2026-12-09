@@ -41,7 +41,7 @@ Terms: `docs/glossary.md` (use them exactly).
 ## Guard files
 
 Never edit these, by any tool, including shell commands:
-`.golangci.yml`, `internal/archtest/`, `.github/`, `docs/adr/`, `Makefile`, `.githooks/`,
+`.golangci.yml`, `internal/archtest/`, `.github/`, `docs/adr/`, `.githooks/`,
 `.claude/settings.json`. If one blocks you, stop and ask the owner.
 
 ## Decisions
