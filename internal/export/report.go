@@ -198,6 +198,11 @@ func escapePipes(s string) string {
 	return strings.ReplaceAll(s, "|", `\|`)
 }
 
+// SafeText escapes s for one line of a terminal exactly as report.md is escaped (see safeText).
+// It is for callers outside this package that print call- or rule-derived text, such as the
+// warnings and file names of an export, so they never need a second copy of the escaper.
+func SafeText(s string) string { return safeText(s) }
+
 // safeText makes call- and rule-derived text safe to show on one line of a terminal or editor.
 // Every rune that is not graphic (controls, line separators, zero-width, bidi and other format
 // runes) becomes \uXXXX, or \UXXXXXXXX above the basic plane; every invalid UTF-8 byte becomes

@@ -213,3 +213,13 @@ func TestRenderReportEscapesCallDerivedText(t *testing.T) {
 		}
 	}
 }
+
+// SafeText is the exported entry point for callers that print call-derived text to a terminal.
+func TestSafeTextExported(t *testing.T) {
+	bidi := string(rune(0x202e)) // right-to-left override
+	in := "\x1b[31m a" + bidi + "b `Bash(rm \\ *)`"
+	want := `\u001b[31m a\u202eb ` + "`Bash(rm \\\\ *)`"
+	if got := SafeText(in); got != want {
+		t.Errorf("SafeText(%q) = %q, want %q", in, got, want)
+	}
+}
