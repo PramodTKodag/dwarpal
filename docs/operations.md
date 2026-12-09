@@ -33,7 +33,7 @@ printf '%s\n' "$DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$' \
   && sudo docker compose pull
 ```
 
-Expected: `gh` prints `✓ Verification succeeded!`, `tee` echoes the `DWARPAL_IMAGE=…@sha256:…` line, and `pull` finishes. If `gh` prints an error, stop: do not create `.env` by hand. The digest pins exactly the image you verified; tags can move.
+Expected: `gh` prints `✓ Verification succeeded!`, `tee` echoes the `DWARPAL_IMAGE=…@sha256:…` line, and `pull` finishes. If `gh` prints an error, stop: do not create `.env` by hand. If none of those three outputs appear (for example, the digest lookup printed nothing), stop: nothing was written to `.env` and nothing was pulled. The digest pins exactly the image you verified; tags can move.
 
 `compose.yaml` reads the image name from `DWARPAL_IMAGE`. The `.env` file next to `compose.yaml` holds it; Compose loads that file on every command, so `run`, `up` and `pull` all use the same image. The file holds no secret.
 
@@ -101,7 +101,7 @@ Each command except the health check runs as a one-off container on the same vol
 | Health (inside the running service) | `docker compose exec dwarpal /dwarpal healthcheck` |
 | Create the token | `docker compose run --rm -T dwarpal token create` |
 | Rotate the token | `docker compose run --rm -T dwarpal token rotate` |
-| Learn candidate rules | `docker compose run --rm -v /srv/checkouts:/repos:ro dwarpal suggest --repos /repos` |
+| Learn suggestions (candidates that passed every gate) | `docker compose run --rm -v /srv/checkouts:/repos:ro dwarpal suggest --repos /repos` |
 | Test them | `docker compose run --rm -v /srv/checkouts:/repos:ro dwarpal replay --repos /repos` (add `--format json` for JSON) |
 | Export | see below |
 

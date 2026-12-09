@@ -53,7 +53,8 @@ Try it alone on your machine. A container is only reachable over TLS, so the fir
 ```sh
 git clone --depth 1 --branch v0.1.0 https://github.com/PramodTKodag/dwarpal && cd dwarpal
 
-mkdir -p tls-ca tls
+mkdir -p -m 0700 tls-ca   # holds the CA key: keep it private
+mkdir -p tls
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -days 30 \
   -keyout tls-ca/ca.key -out tls-ca/ca.crt -subj "/CN=Dwarpal demo CA" \
   -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign"
@@ -63,9 +64,10 @@ printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSig
   'extendedKeyUsage=serverAuth' 'subjectAltName=DNS:localhost,IP:127.0.0.1' > tls-ca/server.ext
 openssl x509 -req -in tls-ca/tls.csr -CA tls-ca/ca.crt -CAkey tls-ca/ca.key -CAcreateserial \
   -days 30 -extfile tls-ca/server.ext -out tls/tls.crt
+chmod 0600 tls/tls.key
 ```
 
-**Linux only:** the container user (uid 65532) must be able to read the key, so run `sudo chown 65532:65532 tls/tls.key`. Docker Desktop on macOS and Windows does not need this.
+**Linux only:** the container user (uid 65532) must be able to read the key, so run `sudo chown 65532:65532 tls/tls.key`. `tls/` stays readable (mode 0755) on purpose: the container user must be able to open it, and only the key is private. Docker Desktop on macOS and Windows does not need the `chown`.
 
 Then write the config and start the service:
 
@@ -92,7 +94,7 @@ docker compose exec dwarpal /dwarpal healthcheck   # exit 0 means healthy
 
 This pulls the image by tag. To pin a verified digest, as a team install should, follow the [operator guide](docs/operations.md#2-use-the-published-verified-image). To build the image from source instead, clone without `--branch`, skip `DWARPAL_IMAGE` and `pull`, and run `docker compose up -d --build`.
 
-In a second terminal, in the same folder, start Claude Code with telemetry pointed at Dwarpal. Work as usual for a while:
+In a second terminal, in the same folder, start Claude Code with telemetry pointed at Dwarpal. Work as usual for a while.
 
 Run the `read` line by itself first and paste the token when it waits; pasting the whole block at once would feed the next line to `read`.
 
