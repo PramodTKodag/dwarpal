@@ -216,6 +216,34 @@ func readRegularFile(path string) ([]byte, error) {
 	return readChecked(path, before)
 }
 
+// readFollowingSymlinks reads an operator-owned config file of at most maxReadBytes. Unlike
+// readRegularFile it follows symlinks (a Kubernetes ConfigMap mount is one), but the file it
+// reaches must still be regular. A missing file returns an error matching fs.ErrNotExist;
+// an oversize file is an error, never a truncated read. Errors name the base name only.
+func readFollowingSymlinks(path string) ([]byte, error) {
+	name := filepath.Base(path)
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, readError(name, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, readError(name, errNotRegularFile)
+	}
+	f, err := os.Open(path) //nolint:gosec // G304: the operator chooses the path in their own config
+	if err != nil {
+		return nil, readError(name, err)
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxReadBytes+1))
+	if err != nil {
+		return nil, readError(name, err)
+	}
+	if len(data) > maxReadBytes {
+		return nil, readError(name, errFileTooLarge)
+	}
+	return data, nil
+}
+
 // readChecked opens path and reads it only if it is still the file Lstat saw as before.
 // readOpenFlags keep a FIFO swapped in after the Lstat from blocking the open and a symlink
 // swapped in from being followed.

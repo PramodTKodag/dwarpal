@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/PramodTKodag/dwarpal/internal/config"
+	"github.com/PramodTKodag/dwarpal/internal/denylist"
 	"github.com/PramodTKodag/dwarpal/internal/learn"
 	"github.com/PramodTKodag/dwarpal/internal/rules"
 	"github.com/PramodTKodag/dwarpal/internal/store"
@@ -257,5 +260,72 @@ func TestSuggestErrors(t *testing.T) {
 	defer func() { _ = held.Unlock() }()
 	if _, _, err := Suggest(context.Background(), st, cfg, Options{Now: fixtureNow}); !errors.Is(err, ErrLocked) {
 		t.Errorf("Suggest while locked: error = %v, want ErrLocked", err)
+	}
+}
+
+const extraDenyEntry = "- rule: \"Bash(git status *)\"\n  reason: Fixture extra entry.\n"
+
+func hasExtraDenyEntry(entries []denylist.Entry) bool {
+	return slices.ContainsFunc(entries, func(e denylist.Entry) bool {
+		return !e.Builtin && e.Rule.String() == "Bash(git status *)"
+	})
+}
+
+func TestEffectiveDenyListExtraFileErrorsKeepPathsOut(t *testing.T) {
+	dir := t.TempDir()
+	_, err := effectiveDenyList(config.DenyList{ExtraFile: filepath.Join(dir, "absent.yaml")})
+	if err == nil {
+		t.Fatal("want error for a missing extra file")
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("err = %v, want fs.ErrNotExist", err)
+	}
+	if strings.Contains(err.Error(), dir) {
+		t.Errorf("error leaks the file path: %v", err)
+	}
+	if !strings.Contains(err.Error(), "absent.yaml") {
+		t.Errorf("error lacks the base name: %v", err)
+	}
+}
+
+func TestEffectiveDenyListExtraFileOverCap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "big.yaml")
+	writeFile(t, path, strings.Repeat("#", maxReadBytes+1))
+	if _, err := effectiveDenyList(config.DenyList{ExtraFile: path}); !errors.Is(err, errFileTooLarge) {
+		t.Fatalf("err = %v, want errFileTooLarge", err)
+	}
+}
+
+func TestEffectiveDenyListExtraFileAtCap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "edge.yaml")
+	body := extraDenyEntry + strings.Repeat("#", maxReadBytes-len(extraDenyEntry))
+	writeFile(t, path, body)
+	entries, err := effectiveDenyList(config.DenyList{ExtraFile: path})
+	if err != nil {
+		t.Fatalf("effectiveDenyList error = %v", err)
+	}
+	if !hasExtraDenyEntry(entries) {
+		t.Error("a file of exactly 1 MiB was not read")
+	}
+}
+
+func TestEffectiveDenyListExtraFileFollowsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "real", "deny.yaml")
+	writeFile(t, target, extraDenyEntry)
+	link := filepath.Join(dir, "deny-link.yaml")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{"regular file": target, "symlink": link} {
+		t.Run(name, func(t *testing.T) {
+			entries, err := effectiveDenyList(config.DenyList{ExtraFile: path})
+			if err != nil {
+				t.Fatalf("effectiveDenyList error = %v", err)
+			}
+			if !hasExtraDenyEntry(entries) {
+				t.Error("extra entry missing from the effective deny list")
+			}
+		})
 	}
 }

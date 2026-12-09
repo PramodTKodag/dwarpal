@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 
 	"github.com/PramodTKodag/dwarpal/internal/config"
 	"github.com/PramodTKodag/dwarpal/internal/denylist"
@@ -64,8 +63,8 @@ func Suggest(ctx context.Context, st *store.Store, cfg config.Config, opts Optio
 func effectiveDenyList(cfg config.DenyList) ([]denylist.Entry, error) {
 	var extra []denylist.Entry
 	if cfg.ExtraFile != "" {
-		// The operator chooses deny_list.extra_file.
-		data, err := os.ReadFile(cfg.ExtraFile)
+		// The operator owns deny_list.extra_file, so a symlink to it is followed.
+		data, err := readFollowingSymlinks(cfg.ExtraFile)
 		if err != nil {
 			return nil, fmt.Errorf("deny list extra file: %w", err)
 		}

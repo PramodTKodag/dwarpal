@@ -34,7 +34,7 @@ func Replay(ctx context.Context, st *store.Store, cfg config.Config, opts Option
 		return err
 	})
 	if err != nil {
-		return replay.Report{}, fmt.Errorf("replay: %w", err)
+		return replay.Report{}, fmt.Errorf("run replay: %w", err)
 	}
 	return rep, nil
 }
