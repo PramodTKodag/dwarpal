@@ -8,6 +8,9 @@ version: 2
 
 project_name: dwarpal
 
+git:
+  prerelease_suffix: "-"
+
 before:
   hooks:
     - go mod tidy -diff
@@ -140,6 +143,8 @@ release:
     gh attestation verify oci://ghcr.io/pramodtkodag/dwarpal:{{ .Version }} --repo PramodTKodag/dwarpal \
       --cert-identity 'https://github.com/PramodTKodag/dwarpal/.github/workflows/release.yml@refs/tags/{{ .Tag }}'
     ```
+
+    You can also verify the image by digest: `oci://ghcr.io/pramodtkodag/dwarpal@sha256:<digest>`. Verifying the bundle needs cosign v3 or later.
 
     Full guide: https://github.com/PramodTKodag/dwarpal/blob/main/docs/operations.md#verify-a-release
 
