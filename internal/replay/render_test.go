@@ -106,7 +106,7 @@ func TestRenderTextCapsLongLists(t *testing.T) {
 func TestRenderTextEscapesControlAndBidiRunes(t *testing.T) {
 	rep := Report{OverBroad: []Item{{
 		Call:  toolcall.Call{ToolName: "Bash", Command: "a\x1b[2J\n fake", Repo: frontend},
-		Rules: []rules.ScopedRule{repoRule(rules.Allow, "Bash", "a‮ b *")},
+		Rules: []rules.ScopedRule{repoRule(rules.Allow, "Bash", "a\u202e b *")},
 	}}}
 	got := RenderText(rep)
 
