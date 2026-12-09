@@ -453,7 +453,7 @@ These guard rails land before any feature code.
   - `github.com/spf13/cobra`.
   - `log/slog`.
 - **Release** ([ADR 0014](adr/0014-release-packaging.md)):
-  - GoReleaser for macOS, Linux and Windows binaries, a Docker image and a Homebrew tap.
+  - GoReleaser for macOS, Linux and Windows binaries and a Homebrew tap; the release workflow builds the Docker image from the root Dockerfile.
   - Each release ships a syft SBOM, cosign signatures and GitHub artifact attestations.
 
 ### Upgrade triggers to DuckDB
