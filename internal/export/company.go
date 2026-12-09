@@ -47,6 +47,14 @@ const (
 		"at the repository root."
 )
 
+// logsOverrideKeys are the logs-specific OTLP settings. Claude Code gives them precedence over
+// the general OTEL_EXPORTER_OTLP_* settings Dwarpal writes.
+var logsOverrideKeys = []string{
+	"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+	"OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+	"OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
+}
+
 type envVar struct{ name, value string }
 
 // CompanySettings merges floor + deny into existing managed settings and sets the telemetry env.
@@ -122,7 +130,8 @@ func companyRules(floor rules.Set, deny []denylist.Entry) rules.Set {
 }
 
 // setTelemetryEnv writes the telemetry variables into env, keeping every other env key, and
-// returns warnings for replaced values and a missing headers variable.
+// returns warnings for replaced values, logs-specific settings left in place that override
+// them, and a missing headers variable.
 func setTelemetryEnv(root *object, t Telemetry) ([]string, error) {
 	env, err := childObject(root, "env")
 	if err != nil {
@@ -137,6 +146,12 @@ func setTelemetryEnv(root *object, t Telemetry) ([]string, error) {
 		env.set(v.name, v.value)
 	}
 	root.set("env", env)
+	for _, key := range logsOverrideKeys {
+		if _, ok := env.get(key); ok {
+			warnings = append(warnings, fmt.Sprintf("The existing company file sets %s, which overrides "+
+				"the setting Dwarpal writes; remove it or telemetry will not reach Dwarpal.", key))
+		}
+	}
 	if _, ok := env.get(envOTLPHeaders); !ok {
 		warnings = append(warnings, warnNoIngestToken)
 	}

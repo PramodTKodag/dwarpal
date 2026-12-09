@@ -87,6 +87,54 @@ func TestCompanySettingsKeepsExistingHeaderWithoutToken(t *testing.T) {
 	}
 }
 
+// Claude Code gives the logs-specific OTLP settings precedence over the general ones, so an
+// existing company file carrying one keeps telemetry going elsewhere. Dwarpal keeps the key,
+// warns by name and never echoes its value, which can be a URL with credentials.
+func TestCompanySettingsWarnsOnLogsSpecificOTLPKeys(t *testing.T) {
+	tel := Telemetry{Endpoint: "https://d.example.test", IngestToken: "dwp_NEWTOKEN"}
+	tests := []struct {
+		name     string
+		key      string
+		existing string
+	}{
+		{"endpoint", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", `https://user:LEAKYPASS@other.example.test`},
+		{"headers", "OTEL_EXPORTER_OTLP_LOGS_HEADERS", `Authorization=Bearer LEAKYPASS`},
+		{"protocol", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", `grpc`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			existing := []byte(`{"env":{"` + tt.key + `":"` + tt.existing + `"}}`)
+			got, warnings, err := CompanySettings(existing, rules.Set{}, nil, tel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"The existing company file sets " + tt.key + ", which overrides the " +
+				"setting Dwarpal writes; remove it or telemetry will not reach Dwarpal."}
+			want = append(want, staticWarnings...)
+			if diff := cmp.Diff(want, warnings); diff != "" {
+				t.Errorf("warnings (-want +got):\n%s", diff)
+			}
+			for _, w := range warnings {
+				if strings.Contains(w, "LEAKYPASS") {
+					t.Errorf("warning echoes a value: %q", w)
+				}
+			}
+			if !strings.Contains(string(got), `"`+tt.key+`": "`+tt.existing+`"`) {
+				t.Errorf("company file dropped or rewrote %s:\n%s", tt.key, got)
+			}
+		})
+	}
+	t.Run("absent", func(t *testing.T) {
+		_, warnings, err := CompanySettings([]byte(`{"env":{"HTTPS_PROXY":"http://proxy:3128"}}`), rules.Set{}, nil, tel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(staticWarnings, warnings); diff != "" {
+			t.Errorf("warnings (-want +got):\n%s", diff)
+		}
+	})
+}
+
 func TestCompanySettingsMergesIntoExisting(t *testing.T) {
 	existing := []byte(`{
   "allowManagedPermissionRulesOnly": true,
