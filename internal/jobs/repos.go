@@ -218,30 +218,25 @@ func readRegularFile(path string) ([]byte, error) {
 
 // readFollowingSymlinks reads an operator-owned config file of at most maxReadBytes. Unlike
 // readRegularFile it follows symlinks (a Kubernetes ConfigMap mount is one), but the file it
-// reaches must still be regular. A missing file returns an error matching fs.ErrNotExist;
+// reaches must still be regular. The file is opened first (nonBlockFlag keeps a FIFO from
+// blocking the open) and the opened descriptor is checked, so nothing can be swapped in
+// between the check and the read. A missing file returns an error matching fs.ErrNotExist;
 // an oversize file is an error, never a truncated read. Errors name the base name only.
 func readFollowingSymlinks(path string) ([]byte, error) {
 	name := filepath.Base(path)
-	info, err := os.Stat(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|nonBlockFlag, 0) //nolint:gosec // G304: the operator chooses the path in their own config
+	if err != nil {
+		return nil, readError(name, err)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
 	if err != nil {
 		return nil, readError(name, err)
 	}
 	if !info.Mode().IsRegular() {
 		return nil, readError(name, errNotRegularFile)
 	}
-	f, err := os.Open(path) //nolint:gosec // G304: the operator chooses the path in their own config
-	if err != nil {
-		return nil, readError(name, err)
-	}
-	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, maxReadBytes+1))
-	if err != nil {
-		return nil, readError(name, err)
-	}
-	if len(data) > maxReadBytes {
-		return nil, readError(name, errFileTooLarge)
-	}
-	return data, nil
+	return readCapped(f, name)
 }
 
 // readChecked opens path and reads it only if it is still the file Lstat saw as before.
@@ -262,6 +257,11 @@ func readChecked(path string, before fs.FileInfo) ([]byte, error) {
 	if !after.Mode().IsRegular() || !os.SameFile(before, after) {
 		return nil, readError(name, errFileChanged)
 	}
+	return readCapped(f, name)
+}
+
+// readCapped reads f to its end. A file over maxReadBytes is an error, not a truncated read.
+func readCapped(f *os.File, name string) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(f, maxReadBytes+1))
 	if err != nil {
 		return nil, readError(name, err)

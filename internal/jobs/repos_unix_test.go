@@ -6,8 +6,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/PramodTKodag/dwarpal/internal/config"
 )
 
 func mkfifo(t *testing.T, path string) {
@@ -91,6 +94,28 @@ func TestReadCheckedRefusesSwap(t *testing.T) {
 			})
 			if err == nil {
 				t.Fatal("readChecked: want an error for a swapped file")
+			}
+		})
+	}
+}
+
+func TestEffectiveDenyListExtraFileRefusesFIFO(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "deny.fifo")
+	mkfifo(t, fifo)
+	link := filepath.Join(dir, "deny-link.yaml")
+	symlink(t, fifo, link)
+	for name, path := range map[string]string{"fifo": fifo, "symlink to fifo": link} {
+		t.Run(name, func(t *testing.T) {
+			err := errWithin(t, func() error {
+				_, err := effectiveDenyList(config.DenyList{ExtraFile: path})
+				return err
+			})
+			if !errors.Is(err, errNotRegularFile) {
+				t.Fatalf("err = %v, want errNotRegularFile", err)
+			}
+			if strings.Contains(err.Error(), dir) {
+				t.Errorf("error leaks the file path: %v", err)
 			}
 		})
 	}

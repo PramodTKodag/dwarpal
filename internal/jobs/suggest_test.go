@@ -329,3 +329,18 @@ func TestEffectiveDenyListExtraFileFollowsSymlink(t *testing.T) {
 		})
 	}
 }
+
+func TestEffectiveDenyListExtraFileRefusesDirectory(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "deny.d")
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := effectiveDenyList(config.DenyList{ExtraFile: path})
+	if !errors.Is(err, errNotRegularFile) {
+		t.Fatalf("err = %v, want errNotRegularFile", err)
+	}
+	if strings.Contains(err.Error(), dir) {
+		t.Errorf("error leaks the file path: %v", err)
+	}
+}
