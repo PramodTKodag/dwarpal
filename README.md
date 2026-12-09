@@ -34,7 +34,7 @@ Dwarpal never enforces anything itself and installs nothing on laptops: Claude C
 brew install --cask pramodtkodag/tap/dwarpal
 ```
 
-Check that your Homebrew installs casks on your platform; on Linux it may not, so use a release archive there. The macOS binary is not signed by Apple; see the [operator guide](docs/operations.md#install-without-docker) if macOS blocks it.
+[Verify the release](#verification) first. Check that your Homebrew installs casks on your platform; on Linux it may not, so use a release archive there. The macOS binary is not signed by Apple; see the [operator guide](docs/operations.md#install-without-docker) if macOS blocks it.
 
 **Release archives** for macOS, Linux and Windows (amd64, arm64) are on the [releases page](https://github.com/PramodTKodag/dwarpal/releases): `dwarpal_<version>_<os>_<arch>.tar.gz` (`.zip` on Windows), with `checksums.txt`, `checksums.txt.sigstore.json` and an SBOM per archive. Verify them first (see [Verification](#verification)).
 
@@ -63,9 +63,13 @@ printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSig
   'extendedKeyUsage=serverAuth' 'subjectAltName=DNS:localhost,IP:127.0.0.1' > tls-ca/server.ext
 openssl x509 -req -in tls-ca/tls.csr -CA tls-ca/ca.crt -CAkey tls-ca/ca.key -CAcreateserial \
   -days 30 -extfile tls-ca/server.ext -out tls/tls.crt
-# Linux only: the container user (uid 65532) must be able to read the key.
-# sudo chown 65532:65532 tls/tls.key
+```
 
+**Linux only:** the container user (uid 65532) must be able to read the key, so run `sudo chown 65532:65532 tls/tls.key`. Docker Desktop on macOS and Windows does not need this.
+
+Then write the config and start the service:
+
+```sh
 cat > dwarpal.yaml <<'EOF'
 listen: ":4318"
 public_url: https://localhost:4318
@@ -90,9 +94,16 @@ This pulls the image by tag. To pin a verified digest, as a team install should,
 
 In a second terminal, in the same folder, start Claude Code with telemetry pointed at Dwarpal. Work as usual for a while:
 
+Run the `read` line by itself first and paste the token when it waits; pasting the whole block at once would feed the next line to `read`.
+
+```sh
+read -rs DWARPAL_TOKEN                              # paste the token from the first terminal; it is not echoed
+```
+
+Then the rest:
+
 ```sh
 export NODE_EXTRA_CA_CERTS="$PWD/tls-ca/ca.crt"   # trust the demo CA
-read -rs DWARPAL_TOKEN                              # paste the token from the first terminal; it is not echoed
 export CLAUDE_CODE_ENABLE_TELEMETRY=1
 export OTEL_LOGS_EXPORTER=otlp
 export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
@@ -134,23 +145,28 @@ dwarpal token create   # prints the ingest token once
 dwarpal serve
 ```
 
-Point Claude Code at `http://127.0.0.1:4318` with the same variables as above (including `read -rs DWARPAL_TOKEN`), minus `NODE_EXTRA_CA_CERTS`, in a second terminal. Then run `dwarpal suggest --repos ~/code`, `dwarpal replay --repos ~/code` and `dwarpal export --repos ~/code`.
+Point Claude Code at `http://127.0.0.1:4318` with the same variables as above (including `read -rs DWARPAL_TOKEN`), minus `NODE_EXTRA_CA_CERTS`, in a second terminal. Then, from the `dwarpal-demo` folder (it holds `dwarpal.yaml` and the relative `data_dir`, and `dwarpal-out` lands there), run `dwarpal suggest --repos ~/code`, `dwarpal replay --repos ~/code` and `dwarpal export --repos ~/code`.
 
 To run Dwarpal for a team, with an internal CA, MDM-managed settings and a design-partner checklist, see the [operator guide](docs/operations.md).
 
 ## Verification
 
-Every release is built by GitHub Actions from a semver tag (`vX.Y.Z`) on a commit on `main`:
+Every release is built by GitHub Actions from a semver tag (`vX.Y.Z`, or `vX.Y.Z-rc.N` for a pre-release) on a commit on `main`:
 - Its checksum file is signed with cosign (keyless). Verifying the bundle needs cosign v3 or later.
 - Each archive has a syft SBOM.
 - GitHub attests the archives and the image.
 
 ```sh
 VERSION=0.1.0
+gh release download "v$VERSION" --repo PramodTKodag/dwarpal \
+  --pattern 'checksums.txt*' --pattern "dwarpal_${VERSION}_linux_amd64.tar.gz"
+
 cosign verify-blob \
   --certificate-identity "https://github.com/PramodTKodag/dwarpal/.github/workflows/release.yml@refs/tags/v$VERSION" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --bundle checksums.txt.sigstore.json checksums.txt
+# The archive matches the signed checksum (macOS: shasum -a 256 -c -).
+grep "dwarpal_${VERSION}_linux_amd64.tar.gz\$" checksums.txt | sha256sum -c -
 gh attestation verify "dwarpal_${VERSION}_linux_amd64.tar.gz" --repo PramodTKodag/dwarpal \
   --cert-identity "https://github.com/PramodTKodag/dwarpal/.github/workflows/release.yml@refs/tags/v$VERSION"
 gh attestation verify "oci://ghcr.io/pramodtkodag/dwarpal:$VERSION" --repo PramodTKodag/dwarpal \
