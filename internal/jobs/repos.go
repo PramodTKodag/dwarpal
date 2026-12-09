@@ -22,6 +22,7 @@ const maxReadBytes = 1 << 20
 
 var (
 	errNotRegularFile = errors.New("not a regular file")
+	errNotDirectory   = errors.New("not a directory")
 	errFileChanged    = errors.New("file changed while opening")
 	errFileTooLarge   = errors.New("file larger than 1 MiB")
 )
@@ -154,10 +155,10 @@ func resolveFrom(base, p string) string {
 // LoadExisting reads the company file and each discovered repo's .claude/settings.json
 // into rules.Layers. It also returns the discovered repos (empty without ReposDir).
 // A repo without a settings file has no layer. Repos are read in sorted order, so the first
-// error is deterministic. The final path component of each settings file is never a
-// symlink; intermediate components (such as a committed .claude symlink) are followed.
-// Repo-committed rules are inputs only: they suppress suggestions, are never exported as
-// learned rules, and their rule text is never echoed in an error.
+// error is deterministic. A repo settings file is read with readCheckoutSettings, so neither
+// it nor the .claude directory holding it may be a symlink. The company file must not be a
+// symlink either. Repo-committed rules are inputs only: they suppress suggestions, are never
+// exported as learned rules, and their rule text is never echoed in an error.
 func LoadExisting(ctx context.Context, opts Options) (rules.Layers, map[string]string, error) {
 	var layers rules.Layers
 	if opts.CompanyFile != "" {
@@ -175,10 +176,14 @@ func LoadExisting(ctx context.Context, opts Options) (rules.Layers, map[string]s
 		}
 	}
 	for _, repo := range slices.Sorted(maps.Keys(repos)) { // sorted: the first error is deterministic
-		set, err := readSettings(filepath.Join(repos[repo], ".claude", "settings.json"))
+		data, err := readCheckoutSettings(repos[repo])
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
+		if err != nil {
+			return rules.Layers{}, nil, fmt.Errorf("load existing: %s: %w", repo, err)
+		}
+		set, err := rules.FromSettingsJSON(data)
 		if err != nil {
 			return rules.Layers{}, nil, fmt.Errorf("load existing: %s: %w", repo, err)
 		}
@@ -188,6 +193,24 @@ func LoadExisting(ctx context.Context, opts Options) (rules.Layers, map[string]s
 		layers.Repos[repo] = set
 	}
 	return layers, repos, nil
+}
+
+// readCheckoutSettings reads <checkout>/.claude/settings.json. The .claude directory is
+// committed by contributors, so it is Lstat-checked first: a symlink (to the operator's
+// ~/.claude or to another checkout), a file or anything else that is not a real directory is
+// refused before anything behind it is read. The settings file itself is read with
+// readRegularFile. A missing .claude or settings file returns an error matching
+// fs.ErrNotExist. Errors name base names only.
+func readCheckoutSettings(checkout string) ([]byte, error) {
+	claudeDir := filepath.Join(checkout, ".claude")
+	info, err := os.Lstat(claudeDir)
+	if err != nil {
+		return nil, readError(".claude", err)
+	}
+	if !info.IsDir() {
+		return nil, readError(".claude", errNotDirectory)
+	}
+	return readRegularFile(filepath.Join(claudeDir, "settings.json"))
 }
 
 // readSettings parses the permissions of a settings file read with readRegularFile.

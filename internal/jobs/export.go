@@ -262,10 +262,12 @@ func readCompanyFile(path string) ([]byte, error) {
 	return data, nil
 }
 
-// readRepoSettings reads <checkout>/.claude/settings.json; nil when it is missing. The file is
-// repo-controlled, so a symlink, FIFO or device is refused, never followed or opened.
+// readRepoSettings reads <checkout>/.claude/settings.json; nil when it or .claude is missing.
+// Both are repo-controlled, so readCheckoutSettings refuses a .claude that is not a real
+// directory and a settings file that is a symlink, FIFO or device, never following or opening
+// them: the content is copied into the export, so it must be this checkout's own file.
 func readRepoSettings(checkout string) ([]byte, error) {
-	data, err := readRegularFile(filepath.Join(checkout, ".claude", "settings.json"))
+	data, err := readCheckoutSettings(checkout)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -292,10 +294,15 @@ func readIngestToken(path string) (string, error) {
 	return token, nil
 }
 
+// minMaskedTokenLength is the shortest token maskToken replaces. Generated tokens are far
+// longer; replacing a shorter one would rewrite unrelated text that merely contains it.
+const minMaskedTokenLength = 16
+
 // maskToken keeps the ingest token out of diff.patch, which reviewers paste into PRs and chats.
-// It is a second layer behind maskedDiff, which already masks every secret env value.
+// It is a second layer behind maskedDiff, which already masks every secret env value, so a
+// token shorter than minMaskedTokenLength is left to that layer.
 func maskToken(diff, token string) string {
-	if token == "" {
+	if len(token) < minMaskedTokenLength {
 		return diff
 	}
 	return strings.ReplaceAll(diff, token, "***")

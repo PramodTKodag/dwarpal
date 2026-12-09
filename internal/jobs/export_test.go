@@ -353,6 +353,16 @@ func TestExportRefusesUnsafeInputFiles(t *testing.T) {
 			}
 			symlink(t, target, settings)
 		},
+		"repo .claude symlink to a host directory": func(t *testing.T, reposDir string, _ *ExportOptions) {
+			target := t.TempDir()
+			writeFile(t, filepath.Join(target, "settings.json"),
+				`{"env":{"ANTHROPIC_API_KEY":"SECRET-MARKER"},"permissions":{"deny":["Bash(SECRET-MARKER *)"]}}`)
+			claudeDir := filepath.Join(reposDir, "frontend", ".claude")
+			if err := os.RemoveAll(claudeDir); err != nil {
+				t.Fatal(err)
+			}
+			symlink(t, target, claudeDir)
+		},
 		"repo settings symlink to /dev/zero": func(t *testing.T, reposDir string, _ *ExportOptions) {
 			settings := filepath.Join(reposDir, "frontend", ".claude", "settings.json")
 			if err := os.Remove(settings); err != nil {
@@ -430,6 +440,55 @@ func TestExportReaders(t *testing.T) {
 	symlink(t, target, filepath.Join(checkoutDir, ".claude", "settings.json"))
 	if _, err := readRepoSettings(checkoutDir); !errors.Is(err, errNotRegularFile) || strings.Contains(err.Error(), checkoutDir) {
 		t.Errorf("readRepoSettings(symlink) err = %v, want errNotRegularFile without the path", err)
+	}
+
+	// A real .claude directory is read; a .claude symlink is refused before anything behind it is.
+	realCheckout := t.TempDir()
+	writeFile(t, filepath.Join(realCheckout, ".claude", "settings.json"), `{"permissions":{}}`)
+	if got, err := readRepoSettings(realCheckout); err != nil || string(got) != `{"permissions":{}}` {
+		t.Errorf("readRepoSettings(real .claude) = %q, %v", got, err)
+	}
+	linkedCheckout := t.TempDir()
+	symlink(t, filepath.Join(realCheckout, ".claude"), filepath.Join(linkedCheckout, ".claude"))
+	if got, err := readRepoSettings(linkedCheckout); !errors.Is(err, errNotDirectory) || got != nil ||
+		strings.Contains(err.Error(), linkedCheckout) || strings.Contains(err.Error(), realCheckout) {
+		t.Errorf("readRepoSettings(.claude symlink) = %q, %v, want errNotDirectory without a path", got, err)
+	}
+}
+
+// MINOR (review): the second-layer mask must not rewrite unrelated text that merely starts with
+// a short token. Real tokens are far longer; a short one is still hidden by the env masking.
+func TestMaskTokenIgnoresShortTokens(t *testing.T) {
+	const diff = "+      \"Bash(dwp_abc *)\"\n"
+	if got := maskToken(diff, "dwp_a"); got != diff {
+		t.Errorf("maskToken with a short token = %q, want %q unchanged", got, diff)
+	}
+	const long = "dwp_0123456789abcdef"
+	if got := maskToken("x "+long+" y", long); got != "x *** y" {
+		t.Errorf("maskToken with a real-length token = %q", got)
+	}
+}
+
+func TestExportShortTokenDoesNotCorruptDiff(t *testing.T) {
+	st, cfg, reposDir, out := exportFixture(t)
+	passReplay(t, st, saveSet(t, st,
+		suggestion("c1", companyAllow("git status *")),
+		suggestion("f1", repoAllow(frontendRepo, "dwp_abc *")),
+	))
+	tokenFile := filepath.Join(t.TempDir(), "ingest-token")
+	writeFile(t, tokenFile, "dwp_a\n")
+	res, err := Export(t.Context(), st, cfg, ExportOptions{
+		Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out, IngestTokenFile: tokenFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff := readTree(t, res.Dir)[diffOutPath]
+	if !strings.Contains(diff, `"Bash(dwp_abc *)"`) {
+		t.Errorf("diff.patch corrupted unrelated text:\n%s", diff)
+	}
+	if !strings.Contains(diff, `"OTEL_EXPORTER_OTLP_HEADERS": "***"`) || strings.Contains(diff, "Bearer dwp_a") {
+		t.Errorf("diff.patch does not mask the short token's header:\n%s", diff)
 	}
 }
 
