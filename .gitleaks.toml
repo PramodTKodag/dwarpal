@@ -1,0 +1,15 @@
+# gitleaks config, read from the repo root by `make secrets-scan`.
+title = "dwarpal gitleaks config"
+
+[extend]
+useDefault = true
+
+# These paths hold synthetic fixtures for the redaction and privacy tests (fake tokens, keys and
+# credentials that the redactor must mask) and a doc copy of them. Nothing else is allowlisted.
+[[allowlists]]
+description = "synthetic redaction and privacy test fixtures, and the plan doc that copies them"
+paths = [
+  '''^internal/redact/mask_test\.go$''',
+  '''^internal/ingest/privacy_test\.go$''',
+  '''^docs/plans/2026-12-08-plan-1-foundation-and-ingest\.md$''',
+]

@@ -17,6 +17,7 @@ GOVULNCHECK   ?= govulncheck
 GORELEASER    ?= goreleaser
 SYFT          ?= syft
 ACTIONLINT    ?= actionlint
+GITLEAKS      ?= gitleaks
 BIN           ?= bin/dwarpal
 FUZZTIME      ?= 30s
 # PKG is operator input: space-separated package patterns for test, race and fuzz. Each word is
@@ -57,7 +58,7 @@ WRAP            := $(if $(or $(IN_DEV_CONTAINER),$(CI),$(filter off,$(DEV_CONTAI
 DOCKER_RUN      := $(DOCKER) run --rm --init $(DEV_TTY) --user $(DEV_UID):$(DEV_GID) \
 	--mount "type=bind,src=$(CURDIR),dst=/work" --mount type=volume,src=$(DEV_CACHE),dst=/cache \
 	-w /work $(DOCKER_RUN_OPTS)
-CONTAINER_TARGETS := check fmt-check lint test race build vuln fuzz hooks dev-build deps release-check release-snapshot actionlint
+CONTAINER_TARGETS := check fmt-check lint test race build vuln fuzz hooks dev-build deps release-check release-snapshot actionlint secrets-scan
 
 .PHONY: help $(CONTAINER_TARGETS) docker-build docker-e2e dev-image dev-shell dev-image-clean dev-cache-clean
 
@@ -144,6 +145,10 @@ release-snapshot:
 ## actionlint: (container) lint .github/workflows/*.yml (not part of check)
 actionlint:
 	$(ACTIONLINT) .github/workflows/*.yml
+
+## secrets-scan: (container) gitleaks over the full git history; redacted output; not part of check
+secrets-scan:
+	$(GITLEAKS) git --no-banner --redact --log-opts="--all" .
 
 endif
 

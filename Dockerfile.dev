@@ -14,6 +14,7 @@
 # goreleaser v2.20.5 matches .goreleaser.yaml; actionlint 1.7.12 and syft v1.57.2 are pinned here only.
 # `make release-check`, `make release-snapshot` and `make actionlint` use them. Signing is skipped
 # locally, so cosign is not installed.
+# gitleaks 8.30.1 is pinned here only; `make secrets-scan` uses it.
 
 FROM golang:1.26@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62
 
@@ -73,6 +74,24 @@ RUN set -eu; \
     echo "${sy_sha}  $dir/sy.tgz" | sha256sum -c -; \
     tar -xzf "$dir/sy.tgz" -C "$dir" syft; \
     install -m 0755 "$dir/syft" /usr/local/bin/syft; \
+    rm -rf "$dir"
+
+# gitleaks: official release binary, verified against the SHA-256 published in the v8.30.1
+# checksums file (gitleaks_8.30.1_checksums.txt). Its asset names use x64, not amd64.
+ARG GITLEAKS_VERSION=8.30.1
+ARG GITLEAKS_SHA256_AMD64=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+ARG GITLEAKS_SHA256_ARM64=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) gl_sha="$GITLEAKS_SHA256_AMD64"; gl_arch=x64 ;; \
+      arm64) gl_sha="$GITLEAKS_SHA256_ARM64"; gl_arch=arm64 ;; \
+      *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    dir="$(mktemp -d)"; \
+    curl -fsSL -o "$dir/gl.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${gl_arch}.tar.gz"; \
+    echo "${gl_sha}  $dir/gl.tgz" | sha256sum -c -; \
+    tar -xzf "$dir/gl.tgz" -C "$dir" gitleaks; \
+    install -m 0755 "$dir/gitleaks" /usr/local/bin/gitleaks; \
     rm -rf "$dir"
 
 # govulncheck and air, built from source at exact versions (module-verified by the Go checksum DB).
