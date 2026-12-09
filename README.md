@@ -69,6 +69,12 @@ chmod 0600 tls/tls.key
 
 **Linux only:** the container user (uid 65532) must be able to read the key, so run `sudo chown 65532:65532 tls/tls.key`. `tls/` stays readable (mode 0755) on purpose: the container user must be able to open it, and only the key is private. Docker Desktop on macOS and Windows does not need the `chown`.
 
+**Port 4318 busy?** Check with `lsof -nP -iTCP:4318 -sTCP:LISTEN` and `docker ps`. If something already uses it, `docker compose up` fails with "port is already allocated". Pick another host port (4319 here) and make three changes:
+
+- Run `export DWARPAL_PORT=4319` in the shell that runs `docker compose up`. Export it again in any new shell that runs `docker compose up`. The container still listens on 4318 inside.
+- Set `public_url: https://localhost:4319` in `dwarpal.yaml` below.
+- Use `OTEL_EXPORTER_OTLP_ENDPOINT=https://localhost:4319` when you start Claude Code.
+
 Then write the config and start the service:
 
 ```sh
@@ -94,12 +100,13 @@ docker compose exec dwarpal /dwarpal healthcheck   # exit 0 means healthy
 
 This pulls the image by tag. To pin a verified digest, as a team install should, follow the [operator guide](docs/operations.md#2-use-the-published-verified-image). To build the image from source instead, clone without `--branch`, skip `DWARPAL_IMAGE` and `pull`, and run `docker compose up -d --build`.
 
-In a second terminal, in the same folder, start Claude Code with telemetry pointed at Dwarpal. Work as usual for a while.
+In a second terminal, in the same folder, start Claude Code with telemetry pointed at Dwarpal. Work as usual for a while (see the note below on what Dwarpal learns from).
 
-Run the `read` line by itself first and paste the token when it waits; pasting the whole block at once would feed the next line to `read`.
+Run these two lines by themselves first and paste the token when prompted; pasting the whole block at once would feed the next lines to `read`.
 
 ```sh
-read -rs DWARPAL_TOKEN                              # paste the token from the first terminal; it is not echoed
+printf 'Paste the ingest token, then press Enter (nothing is shown as you paste): '
+read -rs DWARPAL_TOKEN; echo
 ```
 
 Then the rest:
@@ -115,6 +122,13 @@ export OTEL_LOG_TOOL_DETAILS=1
 export OTEL_METRICS_INCLUDE_REPOSITORY=true
 claude
 ```
+
+**Dwarpal learns only from permission pop-ups you approve.** If `suggest` prints `Suggestions (0)`, this is the usual reason.
+
+- Run Claude Code in the default permission mode, so it asks.
+- Auto mode and `--dangerously-skip-permissions` show no pop-ups, so they teach Dwarpal nothing.
+- Commands Claude Code already allows without asking (for example `git status`) teach it nothing either.
+- A command becomes a rule only after you approved the same asking command at least `min_calls` times (3 in this demo config).
 
 Then, back in the first terminal, learn, test and export. `~/code` is a folder whose immediate children are your git checkouts; on Linux it must be readable by uid 65532.
 
@@ -147,7 +161,7 @@ dwarpal token create   # prints the ingest token once
 dwarpal serve
 ```
 
-Point Claude Code at `http://127.0.0.1:4318` with the same variables as above (including `read -rs DWARPAL_TOKEN`), minus `NODE_EXTRA_CA_CERTS`, in a second terminal. Then, from the `dwarpal-demo` folder (it holds `dwarpal.yaml` and the relative `data_dir`, and `dwarpal-out` lands there), run `dwarpal suggest --repos ~/code`, `dwarpal replay --repos ~/code` and `dwarpal export --repos ~/code`.
+Point Claude Code at `http://127.0.0.1:4318` with the same variables as above (including the `printf` and `read -rs DWARPAL_TOKEN` lines), minus `NODE_EXTRA_CA_CERTS`, in a second terminal. Then, from the `dwarpal-demo` folder (it holds `dwarpal.yaml` and the relative `data_dir`, and `dwarpal-out` lands there), run `dwarpal suggest --repos ~/code`, `dwarpal replay --repos ~/code` and `dwarpal export --repos ~/code`.
 
 To run Dwarpal for a team, with an internal CA, MDM-managed settings and a design-partner checklist, see the [operator guide](docs/operations.md).
 
