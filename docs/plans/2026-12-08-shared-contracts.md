@@ -30,7 +30,7 @@ Plans execute strictly in order. A later plan may only use names listed here or 
   | `go.opentelemetry.io/proto/otlp` | `v1.11.1` | `ingest` |
   | `google.golang.org/protobuf` | latest stable `v1.36.x`; check with `go list -m -versions` | `ingest` |
   | `go.yaml.in/yaml/v3` | `v3.0.6` | `config`, `denylist` |
-  | `github.com/gofrs/flock` | latest stable; check with `go list -m -versions` | `jobs` |
+  | `github.com/gofrs/flock` | `v0.13.2` | `jobs` |
   | `github.com/aymanbagabas/go-udiff` | latest stable; check with `go list -m -versions` | `export` |
   | `github.com/google/go-cmp` | `v0.7.0` | tests only |
 
@@ -176,7 +176,7 @@ Verified on Claude Code 2.1.337. Source: `research_notes/Dwarpal design decision
 | `/p` (project settings) | `<session primary working directory>/p`. The repo's project file loads only when the session starts at the repo root, so `/p` means repo root whenever the file applies |
 | `p` or `./p` | Current working directory |
 
-- A bare filename matches at any depth.
+- A bare filename matches at any depth. Deny and ask apply this to the absolute path. An allow bare filename is cwd-relative, so Dwarpal matches it at any depth of the repo-relative path only for a repo-scope rule with a resolved `RepoPath`; anywhere else (company file, unresolved `RepoPath`, a path that leaves the repo) it is unverifiable and never matches.
 - `*` matches within one path segment; `**` matches across segments.
 - **Allow** `src/**` is cwd-anchored. **Deny** `src/**` matches at any depth.
 
@@ -334,7 +334,7 @@ func Open(ctx context.Context, dataDir string) (*Store, error)
 func (s *Store) Close() error
 
 // Plan 1 — events.db
-func (s *Store) UpsertCalls(ctx context.Context, calls []toolcall.Call) error // one BEGIN IMMEDIATE tx; non-empty field overwrites, empty keeps existing; occurred_at keeps the earliest non-zero value
+func (s *Store) UpsertCalls(ctx context.Context, calls []toolcall.Call) error // one BEGIN IMMEDIATE tx; first write wins on content fields (a later half only fills empty fields); occurred_at is fill-only (first non-zero wins); a reject is sticky, and a human reject source (user_reject/user_abort) replaces a non-human one
 func (s *Store) CallsSince(ctx context.Context, since time.Time) iter.Seq2[toolcall.Call, error] // ordered by occurred_at, tool_use_id
 func (s *Store) DeleteCallsBefore(ctx context.Context, cutoff time.Time) (int64, error)
 

@@ -1,0 +1,119 @@
+# Curated deny list shipped in every company file (ADR 0009). Every entry needs a test row in
+# denylist_test.go (builtinCases). Operators extend it with deny_list.extra_file and switch
+# entries off with deny_list.disable (a reason is required).
+#
+# Known gaps (matching is per simple command, case-sensitive, on the text as written):
+#   - Other spellings of a delete: rm -rf /*, rm -fr /, rm -r -f /, rm --recursive --force /.
+#   - Refspec force push: git push origin +main.
+#   - Reading secrets through a shell: cat .env, head ~/.ssh/id_ed25519. Read rules cover the
+#     Read tool only. Learning never suggests a rule for the file-reader commands in the bashcmd
+#     never-learn list, such as cat, head and grep, but a hand-written allow rule for them is not
+#     blocked.
+#   - Wrappers and quoting: sudo/env/exec/bash -c are not stripped before a deny rule is checked,
+#     and a quoted or escaped head (\rm) escapes it.
+#   - Pipe into a shell via process substitution or command substitution: bash <(curl ...),
+#     sh -c "$(curl ...)". Pipes into other interpreters (python, perl) are not covered, nor are
+#     shells with an option or a path: | sh -, | bash -x, | /bin/bash.
+#   - SQL keywords in mixed case (Drop, TruNcate), SQL read from a file (psql -f), SQL fed on
+#     stdin (echo "DROP TABLE x" | psql app, psql <<EOF, mysql < drop.sql), and other database
+#     CLIs (sqlite3, mongosh, redis-cli flushall).
+#   - Global options placed before a cloud subcommand (aws --profile p configure get ...), and
+#     other credential reads (aws ssm get-parameter --with-decryption, az keyvault secret show).
+- rule: "Bash(sudo *)"
+  reason: Runs commands as root.
+- rule: "Bash(rm -rf /)"
+  reason: Deletes the filesystem root.
+- rule: "Bash(rm -rf ~)"
+  reason: Deletes the home directory.
+- rule: "Bash(rm -rf ~/)"
+  reason: Deletes the home directory.
+- rule: "Bash(git push --force*)"
+  reason: Rewrites shared history.
+- rule: "Bash(git push * --force*)"
+  reason: Rewrites shared history.
+- rule: "Bash(git push -f *)"
+  reason: Rewrites shared history.
+- rule: "Bash(git push * -f *)"
+  reason: Rewrites shared history.
+- rule: "Bash(git reset --hard *)"
+  reason: Discards uncommitted work.
+- rule: "Bash(npm publish *)"
+  reason: Publishes a package to a public registry.
+- rule: "Bash(cargo publish *)"
+  reason: Publishes a crate to a public registry.
+- rule: "Bash(terraform destroy *)"
+  reason: Destroys infrastructure.
+- rule: "Bash(kubectl delete *)"
+  reason: Deletes cluster resources.
+- rule: "Read(.env)"
+  reason: Environment files hold secrets.
+- rule: "Read(.env.*)"
+  reason: Environment files hold secrets.
+- rule: "Read(*.pem)"
+  reason: Private keys and certificates.
+- rule: "Read(*.key)"
+  reason: Private keys.
+- rule: "Read(~/.ssh/**)"
+  reason: SSH keys.
+- rule: "Read(~/.aws/**)"
+  reason: Cloud credentials.
+- rule: "Read(~/.config/gcloud/**)"
+  reason: Cloud credentials.
+- rule: "Read(~/.kube/**)"
+  reason: Cluster credentials.
+- rule: "Read(~/.gnupg/**)"
+  reason: Signing keys.
+- rule: "Read(~/.netrc)"
+  reason: Stored credentials.
+
+# Pipe into a shell (curl | sh). A pipeline is split into simple commands before matching, so the denied command is the shell that receives the download.
+# Bash(sh), Bash(bash) and Bash(zsh) deny any argument-less shell, including "echo hi | sh".
+# Owner policy decision; "sh build.sh" still passes.
+- rule: "Bash(sh)"
+  reason: Runs a script piped in from a download.
+- rule: "Bash(bash)"
+  reason: Runs a script piped in from a download.
+- rule: "Bash(zsh)"
+  reason: Runs a script piped in from a download.
+- rule: "Bash(sh -s*)"
+  reason: Runs a script piped in from a download.
+- rule: "Bash(bash -s*)"
+  reason: Runs a script piped in from a download.
+
+# Database drop and truncate CLIs.
+- rule: "Bash(dropdb *)"
+  reason: Drops a Postgres database.
+- rule: "Bash(mysqladmin drop *)"
+  reason: Drops a MySQL database.
+- rule: "Bash(mysqladmin * drop *)"
+  reason: Drops a MySQL database.
+- rule: "Bash(psql *DROP *)"
+  reason: Drops database objects.
+- rule: "Bash(psql *drop *)"
+  reason: Drops database objects.
+- rule: "Bash(psql *TRUNCATE *)"
+  reason: Empties database tables.
+- rule: "Bash(psql *truncate *)"
+  reason: Empties database tables.
+- rule: "Bash(mysql *DROP *)"
+  reason: Drops database objects.
+- rule: "Bash(mysql *drop *)"
+  reason: Drops database objects.
+- rule: "Bash(mysql *TRUNCATE *)"
+  reason: Empties database tables.
+- rule: "Bash(mysql *truncate *)"
+  reason: Empties database tables.
+
+# Cloud credential commands.
+- rule: "Bash(aws configure export-credentials *)"
+  reason: Prints cloud credentials.
+- rule: "Bash(aws configure get *)"
+  reason: Reads stored cloud credentials.
+- rule: "Bash(aws secretsmanager get-secret-value *)"
+  reason: Reads a stored secret.
+- rule: "Bash(gcloud auth print-*)"
+  reason: Prints cloud credentials.
+- rule: "Bash(gcloud auth application-default print-*)"
+  reason: Prints cloud credentials.
+- rule: "Bash(az account get-access-token *)"
+  reason: Prints a cloud access token.

@@ -1,0 +1,34 @@
+Suggestion set 1
+
+Drift since last export
+  New tools: Bash, Edit, Read, WebFetch, Write, mcp__github__create_pr
+  Human-approved prompts by tool:
+    Bash                         14
+    Edit                         3
+    Read                         4
+    WebFetch                     3
+    Write                        1
+    mcp__github__create_pr       3
+  Stale rules: none
+  Unresolved file calls: 1
+
+Suggestions (5)
+  c1bb7b167f6e  company allow Bash(npm run test *)
+    calls 4, developers 3, repos 2, pop-ups removed 4
+    samples: npm run test | npm run test -- --watch | npm run test -- api
+  7162409974cc  repo github.com/acme/api allow WebFetch(domain:docs.github.com)
+    calls 3, developers 3, repos 1, pop-ups removed 3
+    samples: docs.github.com
+  0f3929ad5d93  repo github.com/acme/api ask Bash(make deploy *)
+    calls 3, developers 3, repos 1, pop-ups removed 0
+    samples: make deploy | make deploy staging
+  4ad6eaad6a00  repo github.com/acme/web allow Bash(git status *)
+    calls 3, developers 3, repos 1, pop-ups removed 3
+    samples: git status | git status --short
+  1149916c7d65  repo github.com/acme/web allow Edit(/src/**)
+    calls 4, developers 3, repos 1, pop-ups removed 4
+    samples: src/app.ts | src/lib/util.ts | src/new.ts
+
+Conflicts with the deny list (1)
+  repo github.com/acme/api allow Read(/.env)
+    denied by Read(.env): Environment files hold secrets.

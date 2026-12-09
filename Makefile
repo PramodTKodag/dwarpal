@@ -16,6 +16,20 @@ GOLANGCI_LINT ?= golangci-lint
 GOVULNCHECK   ?= govulncheck
 BIN           ?= bin/dwarpal
 FUZZTIME      ?= 30s
+# PKG is operator input: space-separated package patterns for test, race and fuzz. Each word is
+# shell-quoted before it reaches a shell line, so spaces or ';' cannot inject commands. check
+# always runs everything (see the override below).
+PKG           ?= ./...
+PKG_ARGS       = $(foreach p,$(PKG),'$(subst ','\'',$(p))')
+PKG_FORWARD    = '$(subst ','\'',$(PKG))'
+# MOD is operator input for deps: space-separated module@version words, quoted like PKG. The
+# deps recipe accepts only pinned versions (vX.Y.Z or a pseudo-version).
+MOD           ?=
+MOD_ARGS       = $(foreach m,$(MOD),'$(subst ','\'',$(m))')
+MOD_FORWARD    = '$(subst ','\'',$(MOD))'
+# In the dev container GOPATH is the image's read-only /go, but go get and go mod tidy write the
+# checksum-database cache under GOPATH/pkg/sumdb. Point GOPATH into the cache volume for deps.
+DEPS_GOPATH    = $(if $(IN_DEV_CONTAINER),GOPATH=/cache/go)
 AIR_TIMEOUT   ?= 60
 DOCKER        ?= docker
 IMAGE         ?= ghcr.io/pramodtkodag/dwarpal:dev
@@ -40,7 +54,7 @@ WRAP            := $(if $(or $(IN_DEV_CONTAINER),$(CI),$(filter off,$(DEV_CONTAI
 DOCKER_RUN      := $(DOCKER) run --rm --init $(DEV_TTY) --user $(DEV_UID):$(DEV_GID) \
 	--mount "type=bind,src=$(CURDIR),dst=/work" --mount type=volume,src=$(DEV_CACHE),dst=/cache \
 	-w /work $(DOCKER_RUN_OPTS)
-CONTAINER_TARGETS := check fmt-check lint test race build vuln fuzz hooks dev-build
+CONTAINER_TARGETS := check fmt-check lint test race build vuln fuzz hooks dev-build deps
 
 .PHONY: help $(CONTAINER_TARGETS) docker-build docker-e2e dev-image dev-shell dev-image-clean dev-cache-clean
 
@@ -52,11 +66,12 @@ help:
 ifeq ($(WRAP),yes)
 
 $(CONTAINER_TARGETS): $(DEV_STAMP)
-	$(DOCKER_RUN) $(DEV_IMAGE) make $@ FUZZTIME=$(FUZZTIME) AIR_TIMEOUT=$(AIR_TIMEOUT)
+	$(DOCKER_RUN) $(DEV_IMAGE) make $@ FUZZTIME=$(FUZZTIME) AIR_TIMEOUT=$(AIR_TIMEOUT) PKG=$(PKG_FORWARD) MOD=$(MOD_FORWARD)
 
 else
 
-## check: (container) everything CI runs; run before saying "done"
+## check: (container) everything CI runs; run before saying "done"; ignores PKG
+check: override PKG := ./...
 check: fmt-check lint test race build vuln
 
 ## fmt-check: (container) fail if any file needs gofmt
@@ -67,13 +82,13 @@ fmt-check:
 lint:
 	$(GOLANGCI_LINT) run ./...
 
-## test: (container) the suite as shipped, without cgo (ADR 0004)
+## test: (container) the suite as shipped, without cgo (ADR 0004); PKG=./internal/x limits the packages
 test:
-	CGO_ENABLED=0 $(GO) test -count=1 ./...
+	CGO_ENABLED=0 $(GO) test -count=1 $(PKG_ARGS)
 
-## race: (container) the race detector needs cgo; only tests use it, release builds never do
+## race: (container) the race detector needs cgo; only tests use it, release builds never do; PKG=./internal/x limits the packages
 race:
-	CGO_ENABLED=1 $(GO) test -race -count=1 ./...
+	CGO_ENABLED=1 $(GO) test -race -count=1 $(PKG_ARGS)
 
 ## build: (container) static binary, no cgo (ADR 0004)
 build:
@@ -87,9 +102,9 @@ vuln:
 hooks:
 	git config core.hooksPath .githooks
 
-## fuzz: (container) run every fuzz target for FUZZTIME each (not part of check)
+## fuzz: (container) run every fuzz target for FUZZTIME each (not part of check); PKG=./internal/x limits the packages
 fuzz:
-	@for pkg in $$($(GO) list ./...); do \
+	@for pkg in $$($(GO) list $(PKG_ARGS)); do \
 		for target in $$($(GO) test -list '^Fuzz' $$pkg | grep '^Fuzz'); do \
 			echo "fuzz $$pkg $$target"; \
 			CGO_ENABLED=0 $(GO) test $$pkg -run '^$$' -fuzz "^$$target$$" -fuzztime $(FUZZTIME) || exit 1; \
@@ -103,6 +118,16 @@ dev-build:
 	cat "$$log"; \
 	grep -q 'building\.\.\.' "$$log" || { echo "dev-build: air did not report a build"; exit 1; }; \
 	grep -q '^dwarpal ' "$$log" || { echo "dev-build: air did not print the dwarpal version line"; exit 1; }
+
+## deps: (container) go get MOD=<module@version ...> then go mod tidy; pinned versions only
+deps:
+	@for m in $(MOD_ARGS); do \
+		[[ "$$m" =~ ^[^-@][^@]*@v[0-9][^@]*$$ ]] || { printf 'deps: %s is not module@version with a pinned version (vX.Y.Z); @latest, branches and bare modules are rejected\n' "$$m" >&2; exit 1; }; \
+	done
+	@for m in $(MOD_ARGS); do \
+		echo "go get $$m"; $(DEPS_GOPATH) CGO_ENABLED=0 $(GO) get "$$m" || exit 1; \
+	done
+	$(DEPS_GOPATH) CGO_ENABLED=0 $(GO) mod tidy
 
 endif
 
