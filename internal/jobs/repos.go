@@ -22,6 +22,7 @@ const maxReadBytes = 1 << 20
 
 var (
 	errNotRegularFile = errors.New("not a regular file")
+	errNotDirectory   = errors.New("not a directory")
 	errFileChanged    = errors.New("file changed while opening")
 	errFileTooLarge   = errors.New("file larger than 1 MiB")
 )
@@ -154,10 +155,10 @@ func resolveFrom(base, p string) string {
 // LoadExisting reads the company file and each discovered repo's .claude/settings.json
 // into rules.Layers. It also returns the discovered repos (empty without ReposDir).
 // A repo without a settings file has no layer. Repos are read in sorted order, so the first
-// error is deterministic. The final path component of each settings file is never a
-// symlink; intermediate components (such as a committed .claude symlink) are followed.
-// Repo-committed rules are inputs only: they suppress suggestions, are never exported as
-// learned rules, and their rule text is never echoed in an error.
+// error is deterministic. A repo settings file is read with readCheckoutSettings, so neither
+// it nor the .claude directory holding it may be a symlink. The company file must not be a
+// symlink either. Repo-committed rules are inputs only: they suppress suggestions, are never
+// exported as learned rules, and their rule text is never echoed in an error.
 func LoadExisting(ctx context.Context, opts Options) (rules.Layers, map[string]string, error) {
 	var layers rules.Layers
 	if opts.CompanyFile != "" {
@@ -175,10 +176,14 @@ func LoadExisting(ctx context.Context, opts Options) (rules.Layers, map[string]s
 		}
 	}
 	for _, repo := range slices.Sorted(maps.Keys(repos)) { // sorted: the first error is deterministic
-		set, err := readSettings(filepath.Join(repos[repo], ".claude", "settings.json"))
+		data, err := readCheckoutSettings(repos[repo])
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
+		if err != nil {
+			return rules.Layers{}, nil, fmt.Errorf("load existing: %s: %w", repo, err)
+		}
+		set, err := rules.FromSettingsJSON(data)
 		if err != nil {
 			return rules.Layers{}, nil, fmt.Errorf("load existing: %s: %w", repo, err)
 		}
@@ -188,6 +193,24 @@ func LoadExisting(ctx context.Context, opts Options) (rules.Layers, map[string]s
 		layers.Repos[repo] = set
 	}
 	return layers, repos, nil
+}
+
+// readCheckoutSettings reads <checkout>/.claude/settings.json. The .claude directory is
+// committed by contributors, so it is Lstat-checked first: a symlink (to the operator's
+// ~/.claude or to another checkout), a file or anything else that is not a real directory is
+// refused before anything behind it is read. The settings file itself is read with
+// readRegularFile. A missing .claude or settings file returns an error matching
+// fs.ErrNotExist. Errors name base names only.
+func readCheckoutSettings(checkout string) ([]byte, error) {
+	claudeDir := filepath.Join(checkout, ".claude")
+	info, err := os.Lstat(claudeDir)
+	if err != nil {
+		return nil, readError(".claude", err)
+	}
+	if !info.IsDir() {
+		return nil, readError(".claude", errNotDirectory)
+	}
+	return readRegularFile(filepath.Join(claudeDir, "settings.json"))
 }
 
 // readSettings parses the permissions of a settings file read with readRegularFile.
@@ -216,6 +239,29 @@ func readRegularFile(path string) ([]byte, error) {
 	return readChecked(path, before)
 }
 
+// readFollowingSymlinks reads an operator-owned config file of at most maxReadBytes. Unlike
+// readRegularFile it follows symlinks (a Kubernetes ConfigMap mount is one), but the file it
+// reaches must still be regular. The file is opened first (nonBlockFlag keeps a FIFO from
+// blocking the open) and the opened descriptor is checked, so nothing can be swapped in
+// between the check and the read. A missing file returns an error matching fs.ErrNotExist;
+// an oversize file is an error, never a truncated read. Errors name the base name only.
+func readFollowingSymlinks(path string) ([]byte, error) {
+	name := filepath.Base(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|nonBlockFlag, 0) //nolint:gosec // G304: the operator chooses the path in their own config
+	if err != nil {
+		return nil, readError(name, err)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, readError(name, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, readError(name, errNotRegularFile)
+	}
+	return readCapped(f, name)
+}
+
 // readChecked opens path and reads it only if it is still the file Lstat saw as before.
 // readOpenFlags keep a FIFO swapped in after the Lstat from blocking the open and a symlink
 // swapped in from being followed.
@@ -234,6 +280,11 @@ func readChecked(path string, before fs.FileInfo) ([]byte, error) {
 	if !after.Mode().IsRegular() || !os.SameFile(before, after) {
 		return nil, readError(name, errFileChanged)
 	}
+	return readCapped(f, name)
+}
+
+// readCapped reads f to its end. A file over maxReadBytes is an error, not a truncated read.
+func readCapped(f *os.File, name string) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(f, maxReadBytes+1))
 	if err != nil {
 		return nil, readError(name, err)

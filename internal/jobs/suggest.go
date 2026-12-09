@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 
 	"github.com/PramodTKodag/dwarpal/internal/config"
 	"github.com/PramodTKodag/dwarpal/internal/denylist"
@@ -18,6 +17,11 @@ import (
 // The window is [Now - learn.window_days, ...) with no upper bound, so a call dated after
 // Now stays in every window. Existing company and repo rules only suppress suggestions;
 // they are never re-emitted as learned rules.
+//
+// Rules a human removed after any earlier export are never suggested again, and drift counts
+// from the newest export. Removals are seen only in the files Suggest reads: company rules
+// need --company-file and repo rules need --repos. Without them a removal in that file is not
+// detected, and the rule can be suggested again until a run that reads the file.
 func Suggest(ctx context.Context, st *store.Store, cfg config.Config, opts Options) (learn.SuggestionSet, int64, error) {
 	if opts.Now.IsZero() {
 		return learn.SuggestionSet{}, 0, errors.New("suggest: options.Now is required")
@@ -28,6 +32,11 @@ func Suggest(ctx context.Context, st *store.Store, cfg config.Config, opts Optio
 	)
 	err := WithLock(cfg.DataDir, func() error {
 		existing, _, err := LoadExisting(ctx, opts)
+		if err != nil {
+			return err
+		}
+		// Read inside the lock, so no export lands between reading history and saving the set.
+		humanRemoved, lastExportAt, err := exportHistory(ctx, st, existing)
 		if err != nil {
 			return err
 		}
@@ -44,8 +53,8 @@ func Suggest(ctx context.Context, st *store.Store, cfg config.Config, opts Optio
 			CompanyFloorMinRepos: cfg.Learn.CompanyFloorMinRepos,
 			Deny:                 deny,
 			Existing:             existing,
-			// HumanRemoved and LastExportAt come from export history; with no
-			// export recorded yet, nothing has been removed and nothing exported.
+			HumanRemoved:         humanRemoved,
+			LastExportAt:         lastExportAt,
 		})
 		if err != nil {
 			return err
@@ -64,8 +73,8 @@ func Suggest(ctx context.Context, st *store.Store, cfg config.Config, opts Optio
 func effectiveDenyList(cfg config.DenyList) ([]denylist.Entry, error) {
 	var extra []denylist.Entry
 	if cfg.ExtraFile != "" {
-		// The operator chooses deny_list.extra_file.
-		data, err := os.ReadFile(cfg.ExtraFile)
+		// The operator owns deny_list.extra_file, so a symlink to it is followed.
+		data, err := readFollowingSymlinks(cfg.ExtraFile)
 		if err != nil {
 			return nil, fmt.Errorf("deny list extra file: %w", err)
 		}

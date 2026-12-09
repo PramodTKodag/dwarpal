@@ -31,7 +31,7 @@ Plans execute strictly in order. A later plan may only use names listed here or 
   | `google.golang.org/protobuf` | latest stable `v1.36.x`; check with `go list -m -versions` | `ingest` |
   | `go.yaml.in/yaml/v3` | `v3.0.6` | `config`, `denylist` |
   | `github.com/gofrs/flock` | `v0.13.2` | `jobs` |
-  | `github.com/aymanbagabas/go-udiff` | latest stable; check with `go list -m -versions` | `export` |
+  | `github.com/aymanbagabas/go-udiff` | `v0.4.2` ([ADR 0018](../adr/0018-unified-diffs-via-go-udiff.md)) | `export` |
   | `github.com/google/go-cmp` | `v0.7.0` | tests only |
 
   Nothing else gets added without an ADR.
@@ -353,6 +353,9 @@ func (s *Store) SaveReplay(ctx context.Context, setID int64, passed bool, report
 func (s *Store) LatestReplay(ctx context.Context, setID int64) (passed bool, err error) // ErrNotFound
 func (s *Store) SaveExport(ctx context.Context, rec ExportRecord) error
 func (s *Store) LatestExport(ctx context.Context) (ExportRecord, error) // ErrNotFound
+// ExportHistory returns every recorded export ordered by id. Human removals are evaluated per
+// record and unioned (an export counts as adopted per scope, see export.HumanRemoved).
+func (s *Store) ExportHistory(ctx context.Context) ([]ExportRecord, error)
 
 type ExportRecord struct {
 	SetID      int64
@@ -586,6 +589,10 @@ func Learn(calls iter.Seq2[toolcall.Call, error], p Params) (SuggestionSet, erro
 
 // Apply returns existing layers plus every suggestion (used by replay and export).
 func (s SuggestionSet) Apply(existing rules.Layers) rules.Layers
+
+// RemovedByHuman reports whether sr is covered by a rule a human removed after an export. Suggest
+// and export's planner both use it, so a removed rule is never proposed again.
+func RemovedByHuman(removed []rules.ScopedRule, sr rules.ScopedRule) bool
 ```
 
 ### `internal/replay` (Plan 3, core)
@@ -607,6 +614,9 @@ type Report struct {
 	TotalCalls    int
 }
 
+// Run replays calls. OverBroad lists human-rejected calls newly allowed by a rule in proposed that is
+// not in current (or by a new allow rule the matcher cannot verify); a call allowed only by rules
+// already in current is not counted.
 func Run(calls iter.Seq2[toolcall.Call, error], current, proposed rules.Layers) (Report, error)
 func (r Report) Passed() bool // len(OverBroad)==0
 func RenderText(r Report) []byte
@@ -641,6 +651,15 @@ func HumanRemoved(previous, current rules.Layers) []rules.ScopedRule
 
 // Additional exported names (Plan 3): ErrInvalidSettings, ErrNoEndpoint, ErrInvalidIngestToken,
 // BinaryExportCommand, ComposeExportCommand.
+
+// MaskEnvSecrets replaces secret-looking env values in a settings file (used for diff.patch).
+func MaskEnvSecrets(settings []byte) ([]byte, error)
+
+// SafeText escapes control, bidi and other non-graphic runes and backslashes in call-derived text
+// for terminals; CodeSpan renders call-derived text as a Markdown code span. Use them for every
+// string derived from calls, rules or repo names that reaches a terminal or a report.
+func SafeText(s string) string
+func CodeSpan(s string) string
 
 func RenderReport(set learn.SuggestionSet, rep replay.Report, warnings []string) []byte
 ```

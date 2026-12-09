@@ -1,0 +1,17 @@
+Replayed 6 calls.
+
+Pop-ups removed: 1
+Over-broad: 1
+  - Bash: npm test --watch (github.com/acme/frontend)
+      by repo github.com/acme/frontend allow Bash(npm test *)
+Newly blocked: 1
+  - Bash: git push origin main (github.com/acme/frontend)
+      by repo github.com/acme/frontend deny Bash(git push *)
+Stale rules: 1
+  - repo github.com/acme/frontend allow Bash(make lint *)
+Unverifiable rules: 1
+  - repo github.com/acme/frontend allow Read(./docs/**)
+
+Result: FAILED (over-broad rules allow calls a human rejected)
+
+Note: Repo rules apply only when a Claude Code session starts at the repository root.

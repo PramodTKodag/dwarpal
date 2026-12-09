@@ -235,14 +235,14 @@ The matcher in `internal/rules` re-implements Claude Code's documented semantics
 - Path anchors: `//` absolute, `~/` home, `/` relative to the settings source, `./` relative to cwd.
 - Gitignore-style globs.
 
-Telemetry carries no cwd, so existing human rules anchored with `./` can't be evaluated exactly. Replay lists them under "unverifiable" and never guesses. Dwarpal itself never emits `./` rules, only `/`-anchored repo rules.
+Telemetry carries no cwd, so existing human rules anchored with `./` can't be evaluated exactly. Replay lists them under "unverifiable" and never guesses. Dwarpal itself never emits `./` rules, only `/`-anchored repo rules. Replay fails closed: a new allow rule the matcher can't verify against a call a human rejected counts as over-broad. The proposed ruleset also includes the effective deny list.
 
 A conformance suite pins these semantics ([ADR 0013](adr/0013-testing-strategy.md)).
 
 | Report section | Meaning | Effect |
 |---|---|---|
 | Pop-ups removed | Asked and human-approved, now allowed | Reported |
-| Over-broad | Now allowed, but a human rejected it before | Must be zero. Otherwise replay exits non-zero and export refuses |
+| Over-broad | A rule Dwarpal proposes (or a new allow rule it can't verify) now allows a call a human rejected before. A call allowed only by an existing human rule is not counted | Must be zero. Otherwise replay exits 2 and export refuses |
 | Newly blocked | Previously accepted, now denied | Warning |
 | Stale rules | Matched zero calls in the window | Flagged, never auto-deleted |
 
@@ -250,7 +250,7 @@ Output is text, or JSON with `--format json`.
 
 ## 6. Export ([ADR 0010](adr/0010-export-to-output-folder.md))
 
-`dwarpal export --repos <dir> [--company-file <path>] [--ingest-token-file <path>]` runs only when the latest replay of the current suggestion set passed.
+`dwarpal export --repos <dir> [--company-file <path>] [--ingest-token-file <path>] [--out <dir>]` runs only when the latest replay of the current suggestion set passed. It also re-runs replay on the exact rules it writes. If either check fails, or the store has no suggestion set, it exits 2 and writes nothing. `--out` defaults to `dwarpal-out`.
 
 ```
 <out>/export-<YYYYMMDDTHHMMSSZ>/
@@ -264,7 +264,7 @@ Each run gets its own timestamped directory. Export writes into `<out>/.tmp-*` a
 
 ### Repo discovery
 
-Scan `--repos` for git checkouts and match each by `git remote get-url origin`. Repos seen in telemetry but not found locally are listed in the report.
+Scan `--repos` for git checkouts and match each by the `origin` URL read from `.git/config` (no `git` process). Repos seen in telemetry but not found locally are listed in the report. A checkout whose `.claude` is not a real directory, or whose settings file is a symlink, is refused.
 
 ### Merge rules
 
@@ -288,7 +288,7 @@ Contains:
   - `OTEL_LOG_TOOL_DETAILS=1`
   - `OTEL_METRICS_INCLUDE_REPOSITORY=true`
 
-It never sets `allowManagedPermissionRulesOnly`, because that would make Claude Code ignore every repo layer. If `--company-file` already sets it, export warns.
+It never sets `allowManagedPermissionRulesOnly`, because that would make Claude Code ignore every repo layer. If `--company-file` already sets it, export warns. Export also warns if `--company-file` is missing, and if the file sets `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`, `_HEADERS` or `_PROTOCOL`, which override the endpoint Dwarpal writes. Warnings name the key, never the value.
 
 ### Token
 
@@ -313,7 +313,7 @@ A human ships the files:
   - Linux: `/etc/claude-code/managed-settings.json`
   - Windows: `C:\Program Files\ClaudeCode\managed-settings.json`
 
-Every export is recorded in `state.db` (rules and content hash) for drift detection and human-removal tracking.
+Every export is recorded in `state.db` (rules and content hash) for drift detection and human-removal tracking. A rule a human removed after an export is not suggested again, and export lists it as a warning. Human removals accumulate across all earlier exports.
 
 ## 7. Security
 

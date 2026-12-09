@@ -1,0 +1,11 @@
+Replayed 3 calls.
+
+Pop-ups removed: 2
+Over-broad: 0
+Newly blocked: 0
+Stale rules: 0
+Unverifiable rules: 0
+
+Result: PASSED
+
+Note: Repo rules apply only when a Claude Code session starts at the repository root.

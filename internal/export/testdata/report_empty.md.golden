@@ -1,0 +1,51 @@
+# Dwarpal export report
+
+Suggestion set created 0001-01-01T00:00:00Z.
+
+## Replay
+
+| Check | Result |
+|---|---|
+| Calls replayed | 0 |
+| Pop-ups removed | 0 |
+| Over-broad rules | 0 |
+| Newly blocked calls | 0 |
+| Stale rules | 0 |
+| Unverifiable rules | 0 |
+| Result | Passed |
+
+## Rules added
+
+None.
+
+## Deny-list conflicts (never suggested)
+
+None.
+
+## Drift since the last export
+
+- New tools: none
+- Human-approved prompts by tool: none
+- Stale rules: 0
+- Calls with no resolved repo path: 0
+
+## Warnings
+
+None.
+
+## Shipping
+
+Review `diff.patch` first. Dwarpal never writes outside this export folder.
+
+- Repo files: copy each `repos/<host>/<owner>/<repo>/.claude/settings.json` into that repository and open a pull request.
+- Company file: deploy `company/managed-settings.json` through MDM to:
+  - macOS: `/Library/Application Support/ClaudeCode/managed-settings.json`
+  - Linux: `/etc/claude-code/managed-settings.json`
+  - Windows: `C:\Program Files\ClaudeCode\managed-settings.json`
+
+## Running the next export
+
+Run `dwarpal suggest` and `dwarpal replay` first, then export:
+
+- Binary: `dwarpal export --repos ~/code --out ./dwarpal-out`
+- Docker Compose: `docker compose run --rm -v ~/code:/repos:ro -v ./dwarpal-out:/out dwarpal export --repos /repos --out /out`

@@ -3,9 +3,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/PramodTKodag/dwarpal/internal/jobs"
 )
 
 func main() {
@@ -25,8 +28,12 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 
 // code maps a run error to the process exit code.
 func code(err error) int {
-	if err != nil {
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, errReplayFailed), errors.Is(err, jobs.ErrReplayNotPassed):
+		return 2
+	default:
 		return 1
 	}
-	return 0
 }

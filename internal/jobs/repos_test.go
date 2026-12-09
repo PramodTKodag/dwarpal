@@ -348,6 +348,51 @@ func TestLoadExistingRefusesNonRegularSettings(t *testing.T) {
 	}
 }
 
+// A committed .claude symlink could point at the operator's ~/.claude or at another checkout.
+// Its settings are not this repo's rules, so Suggest and LoadExisting refuse anything at
+// <checkout>/.claude that is not a real directory before reading through it.
+func TestLoadExistingRefusesNonDirectoryClaude(t *testing.T) {
+	tests := map[string]func(t *testing.T, claudeDir string){
+		"symlink to a directory outside the checkout": func(t *testing.T, claudeDir string) {
+			target := t.TempDir()
+			writeFile(t, filepath.Join(target, "settings.json"), `{"permissions":{"deny":["Bash(SECRET-MARKER *)"]}}`)
+			symlink(t, target, claudeDir)
+		},
+		"symlink to /dev/null": func(t *testing.T, claudeDir string) {
+			symlink(t, "/dev/null", claudeDir)
+		},
+		"regular file": func(t *testing.T, claudeDir string) {
+			writeFile(t, claudeDir, `{"permissions":{"deny":["Bash(SECRET-MARKER *)"]}}`)
+		},
+	}
+	for name, setup := range tests {
+		t.Run(name, func(t *testing.T) {
+			reposDir := t.TempDir()
+			web := checkout(t, reposDir, "web", "https://github.com/acme/web.git")
+			setup(t, filepath.Join(web, ".claude"))
+			for caller, run := range map[string]func() error{
+				"LoadExisting": func() error {
+					_, _, err := LoadExisting(t.Context(), Options{ReposDir: reposDir})
+					return err
+				},
+				"Suggest": func() error {
+					st, cfg := seededStore(t)
+					_, _, err := Suggest(t.Context(), st, cfg, Options{ReposDir: reposDir, Now: fixtureNow})
+					return err
+				},
+			} {
+				err := errWithin(t, run)
+				if !errors.Is(err, errNotDirectory) {
+					t.Fatalf("%s error = %v, want errNotDirectory", caller, err)
+				}
+				if msg := err.Error(); strings.Contains(msg, "SECRET-MARKER") || strings.Contains(msg, reposDir) {
+					t.Errorf("%s error %q echoes content or a path", caller, msg)
+				}
+			}
+		})
+	}
+}
+
 func assertRefused(t *testing.T, err, want error) {
 	t.Helper()
 	if !errors.Is(err, want) {
