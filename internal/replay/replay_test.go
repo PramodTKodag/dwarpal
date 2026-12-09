@@ -124,9 +124,9 @@ func TestRunOverBroadCountsOnlyNewRules(t *testing.T) {
 	rejected := bashCall("toolu_09", "npm test --watch", toolcall.DecisionReject, toolcall.SourceUserReject)
 
 	tests := []struct {
-		name         string
-		current      rules.Layers
-		proposed     rules.Layers
+		name     string
+		current  rules.Layers
+		proposed rules.Layers
 		wantOver []Item
 	}{
 		{
@@ -135,15 +135,15 @@ func TestRunOverBroadCountsOnlyNewRules(t *testing.T) {
 			proposed: layersOf(human),
 		},
 		{
-			name:         "allowed by a human rule and a new rule",
-			current:      layersOf(human),
-			proposed:     layersOf(human, added),
+			name:     "allowed by a human rule and a new rule",
+			current:  layersOf(human),
+			proposed: layersOf(human, added),
 			wantOver: []Item{{Call: rejected, Rules: []rules.ScopedRule{added}}},
 		},
 		{
-			name:         "allowed only by a new rule",
-			current:      layersOf(),
-			proposed:     layersOf(added),
+			name:     "allowed only by a new rule",
+			current:  layersOf(),
+			proposed: layersOf(added),
 			wantOver: []Item{{Call: rejected, Rules: []rules.ScopedRule{added}}},
 		},
 	}
