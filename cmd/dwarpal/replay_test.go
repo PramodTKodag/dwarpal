@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -202,6 +203,7 @@ func TestCodeMapsErrors(t *testing.T) {
 		{"nil", nil, 0},
 		{"replay failed", errReplayFailed, 2},
 		{"wrapped replay failed", errors.Join(errors.New("x"), errReplayFailed), 2},
+		{"export before replay passed", fmt.Errorf("export: %w", jobs.ErrReplayNotPassed), 2},
 		{"other", errors.New("boom"), 1},
 	}
 	for _, tt := range tests {

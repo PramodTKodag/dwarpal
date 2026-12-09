@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/PramodTKodag/dwarpal/internal/jobs"
 )
 
 func main() {
@@ -29,7 +31,7 @@ func code(err error) int {
 	switch {
 	case err == nil:
 		return 0
-	case errors.Is(err, errReplayFailed):
+	case errors.Is(err, errReplayFailed), errors.Is(err, jobs.ErrReplayNotPassed):
 		return 2
 	default:
 		return 1
