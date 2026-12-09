@@ -33,7 +33,8 @@ func newReplayCmd(g *globals) *cobra.Command {
 		Use:   "replay",
 		Short: "Test the latest suggestions against recorded history",
 		Long: `Test the latest suggestion set against the recorded call history and print the report.
-Exit code 2 means a proposed rule would newly allow a call a human rejected.
+Exit code 2 means a proposed rule would newly allow a call a human rejected, or a new allow
+rule the matcher cannot verify could cover one.
 The text format is for terminals; the json format is for machines and pipes.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

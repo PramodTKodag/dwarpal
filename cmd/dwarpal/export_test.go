@@ -161,6 +161,16 @@ func TestExportCommandHelpShowsBothInvocations(t *testing.T) {
 	}
 }
 
+func TestExportCommandHelpStatesExitTwoCases(t *testing.T) {
+	r := runCLI(t, map[string]string{"DWARPAL_CONFIG": "/nonexistent/dwarpal.yaml"}, "export", "--help")
+	if r.err != nil {
+		t.Fatalf("export --help: %v", r.err)
+	}
+	if !strings.Contains(r.stdout, "fresh replay of the rules being written") {
+		t.Errorf("help does not say a failing fresh replay exits 2:\n%s", r.stdout)
+	}
+}
+
 // seedHostileRepoSet stores a suggestion for a repo whose name carries a terminal escape
 // sequence and a bidi override. No checkout of it exists, so export warns about it by name.
 func seedHostileRepoSet(t *testing.T, dataDir, hostileRepo string) {

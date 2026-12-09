@@ -26,7 +26,8 @@ const exportLong = `Export writes the reviewed settings files into a new folder 
     report.md
 
 Earlier exports are kept. Export runs only after ` + "`dwarpal replay`" + ` passed for the latest
-suggestion set; otherwise it exits 2.
+suggestion set; otherwise it exits 2. It also exits 2 when a fresh replay of the rules being written
+fails.
 
 Binary:
   ` + export.BinaryExportCommand + `

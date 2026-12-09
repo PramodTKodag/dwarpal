@@ -214,3 +214,13 @@ func TestCodeMapsErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestReplayCommandHelpStatesExitTwoCases(t *testing.T) {
+	r := runCLI(t, map[string]string{"DWARPAL_CONFIG": "/nonexistent/dwarpal.yaml"}, "replay", "--help")
+	if r.err != nil {
+		t.Fatalf("replay --help: %v", r.err)
+	}
+	if !strings.Contains(r.stdout, "the matcher cannot verify") {
+		t.Errorf("help does not say an unverifiable new allow rule fails the gate:\n%s", r.stdout)
+	}
+}
