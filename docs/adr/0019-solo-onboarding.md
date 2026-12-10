@@ -12,7 +12,7 @@ A spike (`docs/superpowers/notes/2026-12-09-otlp-user-settings-spike.md`) showed
 
 ## Decision
 
-- **Commands (amends 0011):** v1 ships `serve`, `token create` and `token rotate`, `suggest`, `replay`, `export`, `healthcheck`, `version`, `init`, `client setup`, `client undo` and `client token`, `doctor`, `report`, and `service install` and `service uninstall`. There is still no web UI.
+- **Commands (amends 0011):** v1 ships `serve`, `token create` and `token rotate`, `suggest`, `replay`, `export`, `healthcheck`, `version`, `init`, `setup` (runs `init`, then `client setup`, with the same diff and confirmation), `client setup`, `client undo` and `client token`, `doctor`, `report`, and `service install` and `service uninstall`. There is still no web UI.
 - **Opt-in write to user settings (amends 0001 and 0015):**
   - `client setup` may edit the developer's own `~/.claude/settings.json`. It merges only the telemetry `env` keys and `otelHeadersHelper`. It writes no hooks and no permission rules.
   - It shows a diff of the masked old content against the new, and asks for confirmation (`--yes` is required without a terminal). It keeps a one-time backup in the config directory and writes atomically. It refuses a symlinked file.
@@ -35,7 +35,7 @@ A spike (`docs/superpowers/notes/2026-12-09-otlp-user-settings-spike.md`) showed
 
 ## Consequences
 
-- A solo developer runs `init`, `client setup`, `serve`, then `report`. A team server keeps the managed-settings path unchanged.
+- A solo developer runs `setup` (or `init` then `client setup`), `serve`, then `report`. A team server keeps the managed-settings path unchanged.
 - The Docker image and compose flow are unchanged. The Host check accepts loopback names, so the container healthcheck and the end-to-end script keep working.
 - Dwarpal now writes to a developer's own settings file, but only on request, with a visible diff and an undo.
 - A reverse proxy in front of a team server must forward a Host that matches `public_url`.
