@@ -53,8 +53,7 @@ CGO_ENABLED=0 go install github.com/PramodTKodag/dwarpal/cmd/dwarpal@v0.1.0
 [Verify the download](#verification) first. Then, on macOS or Linux:
 
 ```sh
-dwarpal init                      # config, ingest token and databases in your per-user directories
-dwarpal client setup              # shows a diff of ~/.claude/settings.json and asks first
+dwarpal setup                     # init + client setup: config, ingest token and databases in your per-user directories, then a diff of ~/.claude/settings.json and a question before it writes
 dwarpal serve                     # try it in the foreground; Ctrl-C stops it
 dwarpal service install           # optional: writes a LaunchAgent or systemd --user unit and prints the command that starts it
 claude --permission-mode default  # work as usual and approve pop-ups
@@ -62,7 +61,7 @@ dwarpal doctor                    # server, token, settings and events in one ch
 dwarpal report --repos ~/code --out ./dwarpal-out
 ```
 
-`dwarpal serve` keeps the terminal, so run `claude` and `doctor` in a second terminal while it runs, or use `dwarpal service install` to keep it running in the background (`doctor` fails its server check when nothing is serving). Start the server before `claude`: events sent while it is down are dropped, not queued. `client setup` without a terminal needs `--yes`. `report` runs suggest, replay and export in one step; `~/code` is a folder whose immediate children are your git checkouts. Read `report.md` in the new `export-<timestamp>` folder first. The export is private, so never commit it. `report` does not put your per-user ingest token in it; the client helper sends the token. Pass `--ingest-token-file` only for a team export that needs the header in the company file.
+`dwarpal serve` keeps the terminal, so run `claude` and `doctor` in a second terminal while it runs, or use `dwarpal service install` to keep it running in the background (`doctor` fails its server check when nothing is serving). Start the server before `claude`: events sent while it is down are dropped, not queued. `setup` without a terminal needs `--yes`. `dwarpal init` and `dwarpal client setup` still exist if you want the two steps apart; `setup` takes only `--data-dir` and `--yes` of their options. `report` runs suggest, replay and export in one step; `~/code` is a folder whose immediate children are your git checkouts. Read `report.md` in the new `export-<timestamp>` folder first. The export is private, so never commit it. `report` does not put your per-user ingest token in it; the client helper sends the token. Pass `--ingest-token-file` only for a team export that needs the header in the company file.
 
 > **Only approved pop-ups teach Dwarpal.** Auto mode and `--dangerously-skip-permissions` produce no approvals, so they teach nothing. `doctor` warns when that is all it has seen. `init` sets the solo thresholds (`min_developers: 1`, `min_calls: 3`): a command becomes a suggestion once at least 3 approved calls generalize to it. If you rejected a matching call, it is suggested as `ask`, not `allow`.
 
@@ -73,7 +72,7 @@ Where things live:
 | Config and `ingest-token` | `~/Library/Application Support/dwarpal/` | `$XDG_CONFIG_HOME/dwarpal` or `~/.config/dwarpal` |
 | Databases (`data_dir`) | `~/Library/Application Support/dwarpal/data` | `$XDG_DATA_HOME/dwarpal` or `~/.local/share/dwarpal` |
 
-`--config <path>` or `DWARPAL_CONFIG` selects another config file. Windows has no per-user default: pass one of them on every command, and `--data-dir` to `init`. `client setup` and `client undo` find `~/.claude` through `HOME`, and `service install` refuses on Windows.
+`--config <path>` or `DWARPAL_CONFIG` selects another config file. Windows has no per-user default: pass one of them on every command, and `--data-dir` to `setup` (or `init`). `client setup` and `client undo` find `~/.claude` through `HOME`, and `service install` refuses on Windows.
 
 - **Port 4318 busy** (another OpenTelemetry collector)? Change `listen` in `dwarpal.yaml` (it must stay on `127.0.0.1`, `::1` or `localhost`), restart `dwarpal serve`, and run `dwarpal client setup` again; it updates the endpoint.
 - **Undo.** `dwarpal client undo` puts your settings file back as it was before the first `client setup`. The first write keeps your original `settings.json` as a `0600` copy in the config directory (it can hold secrets), so keep `--config` in a private directory, not in a repository. The copy is made with a hard link; on a filesystem without hard links `client setup` fails and does not change `settings.json`.
