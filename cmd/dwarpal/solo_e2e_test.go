@@ -207,10 +207,16 @@ func TestSoloJourney(t *testing.T) {
 	if r.err != nil {
 		t.Fatalf("report: %v\n%s\n%s", r.err, r.stdout, r.stderr)
 	}
-	if strings.Contains(r.stdout+r.stderr, "No ingest token was given") {
-		t.Fatal("report did not use the per-user ingest-token file")
-	}
 	files := readExportDir(t, out)
+	token, err := readTokenFile(tokenFilePath(cfgPath))
+	if err != nil {
+		t.Fatalf("read the per-user ingest token: %v", err)
+	}
+	for path, content := range files {
+		if strings.Contains(content, token) {
+			t.Fatalf("export file %s holds the per-user ingest token", path)
+		}
+	}
 	repoRules, ok := files[soloRepoFile]
 	if !ok {
 		t.Fatalf("export has no %s; files: %v", soloRepoFile, slices.Sorted(maps.Keys(files)))

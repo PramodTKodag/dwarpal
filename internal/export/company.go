@@ -39,8 +39,8 @@ const (
 		"ignores every rule in repo .claude/settings.json files. Dwarpal kept the setting; remove it " +
 		"if repo rules should apply."
 	warnNoIngestToken = "No ingest token was given, so the company file has no " + EnvOTLPHeaders +
-		". Add " + EnvOTLPHeaders + "=Authorization=Bearer <token> before deploying, or re-run " +
-		"export with --ingest-token-file."
+		". A solo setup does not need it: the client helper sends the token. For a team export, add " +
+		EnvOTLPHeaders + "=Authorization=Bearer <token> before deploying, or re-run with --ingest-token-file."
 	warnServerManaged = "Server-managed settings outrank MDM and file-based managed settings. Where " +
 		"server-managed settings are in use, Claude Code ignores this file; ship the same content " +
 		"through the channel already in use."

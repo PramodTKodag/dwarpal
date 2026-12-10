@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -27,7 +25,8 @@ func newReportCmd(g *globals) *cobra.Command {
 		Long: "Runs suggest, then replay, then export into --out, and prints the result and the diff.\n" +
 			"Replay is a mandatory gate: if it fails, report stops with exit code 2 and writes nothing into --out.\n" +
 			"Each step takes the job lock on its own; export replays the exact rules it writes again.\n" +
-			"The company file gets the ingest token from --ingest-token-file, else from ingest-token next to dwarpal.yaml.",
+			"The company file carries the ingest token only when you pass --ingest-token-file (team exports);\n" +
+			"the per-user ingest-token file is never copied into the export.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			logger, err := g.logger(false)
@@ -42,12 +41,6 @@ func newReportCmd(g *globals) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if opts.IngestTokenFile == "" {
-				// init writes ingest-token next to the config; use it when it is there.
-				if _, err := os.Lstat(tokenFilePath(cfgPath)); !errors.Is(err, fs.ErrNotExist) {
-					opts.IngestTokenFile = tokenFilePath(cfgPath)
-				}
-			}
 			opts.Now = time.Now().UTC()
 			return runReport(cmd.Context(), cfg, opts, realReportSteps, g.stdout, logger)
 		},
@@ -55,7 +48,7 @@ func newReportCmd(g *globals) *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&opts.ReposDir, "repos", "", "directory whose immediate children are git checkouts (required)")
 	f.StringVar(&opts.OutDir, "out", jobs.DefaultOutDir, "directory that receives one export-<timestamp> folder per run")
-	f.StringVar(&opts.IngestTokenFile, "ingest-token-file", "", "file holding the ingest token (default: ingest-token next to dwarpal.yaml, if present)")
+	f.StringVar(&opts.IngestTokenFile, "ingest-token-file", "", "file holding the ingest token for OTEL_EXPORTER_OTLP_HEADERS (team exports only; there is no default)")
 	if err := cmd.MarkFlagRequired("repos"); err != nil {
 		panic(fmt.Sprintf("report: mark --repos required: %v", err)) // programming error: flag defined above
 	}

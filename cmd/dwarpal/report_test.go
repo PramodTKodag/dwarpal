@@ -35,9 +35,9 @@ func TestReportRunsSuggestReplayExport(t *testing.T) {
 	}
 }
 
-// A solo install has ingest-token next to dwarpal.yaml; report uses it, so export's
-// "No ingest token was given ... --ingest-token-file" warning never appears.
-func TestReportUsesTokenFileNextToConfig(t *testing.T) {
+// A solo install has ingest-token next to dwarpal.yaml. Its plaintext lives only there: report
+// must not copy it into the export unless --ingest-token-file is passed.
+func TestReportDoesNotExportThePerUserToken(t *testing.T) {
 	cfg, _ := writeSuggestConfig(t)
 	appendPublicURL(t, cfg)
 	if err := writeFileAtomic(tokenFilePath(cfg), []byte(fileToken+"\n"), 0o600); err != nil {
@@ -45,12 +45,39 @@ func TestReportUsesTokenFileNextToConfig(t *testing.T) {
 	}
 	reposDir := t.TempDir()
 	writeCheckout(t, reposDir, "web", "git@github.com:acme/web.git")
-	r := runCLI(t, nil, "--config", cfg, "report", "--repos", reposDir, "--out", filepath.Join(t.TempDir(), "out"))
+	out := filepath.Join(t.TempDir(), "out")
+	r := runCLI(t, nil, "--config", cfg, "report", "--repos", reposDir, "--out", out)
 	if r.err != nil {
 		t.Fatalf("report: %v\n%s", r.err, r.stderr)
 	}
-	if out := r.stdout + r.stderr; strings.Contains(out, "No ingest token was given") || strings.Contains(out, fileToken) {
-		t.Fatalf("report warned about a missing token or printed it:\n%s", out)
+	if strings.Contains(r.stdout+r.stderr, fileToken) {
+		t.Fatal("report printed the per-user ingest token")
+	}
+	for path, content := range readExportDir(t, out) {
+		if strings.Contains(content, fileToken) {
+			t.Errorf("export file %s holds the per-user ingest token", path)
+		}
+	}
+}
+
+// With --ingest-token-file the company file carries the header, as export does.
+func TestReportExplicitTokenFileGoesIntoCompanyFile(t *testing.T) {
+	cfg, _ := writeSuggestConfig(t)
+	appendPublicURL(t, cfg)
+	tokenFile := filepath.Join(t.TempDir(), "team-token")
+	writeTestFile(t, tokenFile, fileToken+"\n")
+	reposDir := t.TempDir()
+	writeCheckout(t, reposDir, "web", "git@github.com:acme/web.git")
+	out := filepath.Join(t.TempDir(), "out")
+	r := runCLI(t, nil, "--config", cfg, "report", "--repos", reposDir, "--out", out, "--ingest-token-file", tokenFile)
+	if r.err != nil {
+		t.Fatalf("report: %v\n%s", r.err, r.stderr)
+	}
+	if !strings.Contains(readExportDir(t, out)["company/managed-settings.json"], fileToken) {
+		t.Fatal("company file lacks the token from --ingest-token-file")
+	}
+	if strings.Contains(r.stdout+r.stderr, fileToken) {
+		t.Fatal("report printed the ingest token")
 	}
 }
 
