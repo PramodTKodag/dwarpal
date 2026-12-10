@@ -2,7 +2,10 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -47,4 +50,33 @@ func readTokenFile(path string) (string, error) {
 		return "", errTokenFileInvalid
 	}
 	return token, nil
+}
+
+// errTokenFileNotUpdated means the new token's hash is stored but ingest-token still holds the
+// old token.
+var errTokenFileNotUpdated = errors.New("the new token is active, but ingest-token still holds the old one")
+
+// replaceTokenFile runs setHash and, when a token file exists at path, moves it to token in the
+// only safe order: stage the new file (0600), store the hash, rename. If staging or setHash
+// fails, the staged file is removed and nothing has changed. If the rename fails after setHash,
+// the error wraps errTokenFileNotUpdated. It never creates a token file: only init does that.
+func replaceTokenFile(path, token string, setHash func() error) (updated bool, err error) {
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return false, setHash()
+	} else if err != nil {
+		return false, fileError("check", config.TokenFileName, err)
+	}
+	pending, err := stageFile(path, []byte(token+"\n"), 0o600)
+	if err != nil {
+		return false, err
+	}
+	if err := setHash(); err != nil {
+		pending.discard()
+		return false, err
+	}
+	if err := pending.commit(); err != nil {
+		pending.discard()
+		return false, fmt.Errorf("%w: %w", errTokenFileNotUpdated, err)
+	}
+	return true, nil
 }
