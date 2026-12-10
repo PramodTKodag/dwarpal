@@ -99,12 +99,14 @@ func TestNewPlanDiffShowsReformatting(t *testing.T) {
 const (
 	oldHelperToken = "dwp_live1234"
 	apiKeyToken    = "sk-ant-apikeyhelper"
+	gcpRefreshArg  = "gcp-refresh-s3cret"
 )
 
 // settingsWithHelpers hand-writes commands that embed secrets, the way a user might.
 const settingsWithHelpers = `{
   "model": "opus",
   "apiKeyHelper": "get-key ` + apiKeyToken + `",
+  "gcpAuthRefresh": "gcloud-refresh ` + gcpRefreshArg + `",
   "otelHeadersHelper": "echo '{\"Authorization\":\"Bearer ` + oldHelperToken + `\"}'"
 }
 `
@@ -114,7 +116,7 @@ func TestNewPlanDiffMasksReplacedHelperAndCommandKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{oldHelperToken, apiKeyToken} {
+	for _, secret := range []string{oldHelperToken, apiKeyToken, gcpRefreshArg} {
 		if strings.Contains(p.Diff, secret) {
 			t.Fatalf("diff shows a secret from a command key:\n%s", p.Diff)
 		}
@@ -243,7 +245,7 @@ func fuzzSecrets(existing []byte, planned string) []string {
 			candidates = append(candidates, v)
 		}
 	}
-	for _, key := range []string{HelperKey, "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport"} {
+	for _, key := range []string{HelperKey, "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh"} {
 		candidates = append(candidates, top[key])
 	}
 	var secrets []string

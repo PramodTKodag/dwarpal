@@ -72,7 +72,7 @@ func NewPlan(in Input) (Plan, error) {
 
 // commandKeys are top-level settings keys whose values are commands that may embed credentials.
 // A diff never shows them, so a neighbouring line cannot leak one.
-var commandKeys = []string{"apiKeyHelper", "awsAuthRefresh", "awsCredentialExport"}
+var commandKeys = []string{"apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh"}
 
 // MaskedDiff is a unified diff of two settings files as they are on disk. Every secret env value,
 // every command key and an old HelperKey value that the new file replaces is masked in place;
