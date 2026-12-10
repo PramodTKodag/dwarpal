@@ -149,8 +149,7 @@ func (g *globals) initConfig(path, dataDir string, opts initOptions) (config.Con
 	return config.Load(path)
 }
 
-// initToken makes the token file and the stored hash agree, creating a token when there is none.
-// It never prints the token.
+// initToken opens the store and makes the token file and the stored hash agree.
 func (g *globals) initToken(ctx context.Context, dataDir, tokenPath string, replace bool) (err error) {
 	st, err := store.Open(ctx, dataDir) // creates data_dir with 0700
 	if err != nil {
@@ -161,6 +160,12 @@ func (g *globals) initToken(ctx context.Context, dataDir, tokenPath string, repl
 			err = errors.Join(err, fmt.Errorf("close store: %w", closeErr))
 		}
 	}()
+	return g.reconcileToken(ctx, st, tokenPath, replace)
+}
+
+// reconcileToken makes the token file and the stored hash agree, creating a token when there is
+// none. It never prints the token.
+func (g *globals) reconcileToken(ctx context.Context, st *store.Store, tokenPath string, replace bool) error {
 	stored, hashErr := st.IngestTokenHash(ctx)
 	hasHash := hashErr == nil
 	if hashErr != nil && !errors.Is(hashErr, store.ErrNotFound) {
