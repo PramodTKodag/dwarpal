@@ -758,6 +758,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 
 | Command | Flags |
 |---|---|
+| `init` | `--data-dir`, `--replace-config`, `--replace-token` |
 | `serve` | — |
 | `token create` | — |
 | `token rotate` | — |

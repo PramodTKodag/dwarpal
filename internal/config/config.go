@@ -67,6 +67,25 @@ func Defaults() Config {
 	}
 }
 
+// SoloYAML renders the dwarpal.yaml that init writes for one developer: plain HTTP on loopback
+// and learning thresholds one person can meet. The built-in defaults stay strict for teams.
+func SoloYAML(dataDir string) ([]byte, error) {
+	type learn struct {
+		MinDevelopers int `yaml:"min_developers"`
+		MinCalls      int `yaml:"min_calls"`
+	}
+	doc := struct {
+		Listen  string `yaml:"listen"`
+		DataDir string `yaml:"data_dir"`
+		Learn   learn  `yaml:"learn"`
+	}{Listen: "127.0.0.1:4318", DataDir: dataDir, Learn: learn{MinDevelopers: 1, MinCalls: 3}}
+	body, err := yaml.Marshal(doc)
+	if err != nil {
+		return nil, fmt.Errorf("solo config: %w", err)
+	}
+	return append([]byte("# Written by dwarpal init: one developer, this machine only.\n"), body...), nil
+}
+
 // Load reads YAML from path (unknown keys are errors), applies defaults and validates.
 func Load(path string) (Config, error) {
 	raw, err := os.ReadFile(path) //nolint:gosec // G304: the operator chooses the config path

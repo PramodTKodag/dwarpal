@@ -299,3 +299,22 @@ func TestLoadNeverDerivesPublicURLWithTLS(t *testing.T) {
 		t.Fatalf("PublicURL = %q, want empty: a TLS server names itself", got.PublicURL)
 	}
 }
+
+func TestSoloYAMLLoadsAsSoloConfig(t *testing.T) {
+	dataDir := "/Users/a b/Library/Application Support/dwarpal/data: #x"
+	raw, err := SoloYAML(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(writeConfig(t, string(raw)))
+	if err != nil {
+		t.Fatalf("Load(SoloYAML): %v", err)
+	}
+	if cfg.Listen != "127.0.0.1:4318" || cfg.DataDir != dataDir || cfg.Learn.MinDevelopers != 1 || cfg.Learn.MinCalls != 3 ||
+		cfg.TLS != (TLS{}) || cfg.PublicURL != "http://127.0.0.1:4318" {
+		t.Fatalf("solo config = %+v", cfg)
+	}
+	if d := Defaults(); d.Learn.MinDevelopers != 3 || d.Learn.MinCalls != 10 {
+		t.Fatal("built-in thresholds must stay strict")
+	}
+}
