@@ -249,23 +249,49 @@ func TestInstallLeavesNoTempFile(t *testing.T) {
 	}
 }
 
-func TestInstallFailureLeavesNoTempFile(t *testing.T) {
+// Install over a directory at the unit path fails and leaves the directory as it was.
+func TestInstallOverDirectoryFailsAndLeavesIt(t *testing.T) {
 	u, err := New(spec("linux", t.TempDir()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(u.Path, "x"), 0o700); err != nil { // a directory where the unit goes
+	if err := os.MkdirAll(filepath.Join(u.Path, "x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Install(u); err == nil {
 		t.Fatal("Install over a directory succeeded")
 	}
-	entries, err := os.ReadDir(filepath.Dir(u.Path))
+	if info, err := os.Stat(filepath.Join(u.Path, "x")); err != nil || !info.IsDir() {
+		t.Fatalf("the directory at the unit path was touched: %v", err)
+	}
+	assertOnlyUnitIn(t, u)
+}
+
+// writeUnitAtomic creates its temp file first and fails at the rename when the target is a
+// non-empty directory, so this is the path that must remove the temp file.
+func TestWriteUnitAtomicRemovesTempFileWhenRenameFails(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "dwarpal.service")
+	if err := os.MkdirAll(filepath.Join(target, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err := writeUnitAtomic(target, []byte("unit\n"))
+	if err == nil {
+		t.Fatal("writeUnitAtomic over a non-empty directory succeeded")
+	}
+	if wrapped := unitFileError("service install", err); strings.Contains(wrapped.Error(), dir) {
+		t.Fatalf("error names a path: %v", wrapped)
+	}
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Name() != filepath.Base(u.Path) {
-		t.Fatalf("directory holds %d entries after a failed Install, want only the directory at the unit path", len(entries))
+	if len(entries) != 1 || entries[0].Name() != "dwarpal.service" {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("folder holds %v after a failed write, want only the directory at the target", names)
 	}
 }
 
