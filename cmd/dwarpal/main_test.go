@@ -12,12 +12,16 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+
+	"github.com/PramodTKodag/dwarpal/internal/config"
 	"github.com/PramodTKodag/dwarpal/internal/ingest"
 	"github.com/PramodTKodag/dwarpal/internal/store"
 )
@@ -468,5 +472,48 @@ func TestConcurrentTokenCreateHasOneWinner(t *testing.T) {
 	}
 	if storedTokenHash(t, dataDir) != ingest.HashToken(strings.TrimSpace(results[winner].stdout)) {
 		t.Fatal("the stored hash does not belong to the token the winner printed")
+	}
+}
+
+func TestConfigDefaultsToPerUserDir(t *testing.T) {
+	env := map[string]string{"HOME": t.TempDir()}
+	dirs, err := config.ResolveUserDirs(runtime.GOOS, func(k string) string { return env[k] })
+	if errors.Is(err, config.ErrNoUserDirs) {
+		t.Skip("no per-user directories on " + runtime.GOOS)
+	}
+	if err := os.MkdirAll(dirs.Config, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(dirs.Config, config.ConfigFileName),
+		"listen: 127.0.0.1:0\ndata_dir: "+filepath.Join(t.TempDir(), "data")+"\n")
+	if r := runCLI(t, env, "token", "create"); r.err != nil {
+		t.Fatalf("token create with the per-user config: %v", r.err)
+	}
+}
+
+func TestConfigWithoutHomeOrFlagFails(t *testing.T) {
+	r := runCLI(t, nil, "token", "create")
+	if !errors.Is(r.err, config.ErrNoUserDirs) {
+		t.Fatalf("err = %v, want ErrNoUserDirs", r.err)
+	}
+}
+
+// testGlobals is a globals for an OS other than the host's; root has no --config flag set.
+func testGlobals(goos string, env map[string]string) *globals {
+	return &globals{goos: goos, getenv: func(k string) string { return env[k] }, root: &cobra.Command{},
+		stdout: io.Discard, stderr: io.Discard}
+}
+
+func TestConfigFileOnWindowsNeedsExplicitPath(t *testing.T) {
+	if _, err := config.ResolveUserDirs("windows", func(string) string { return "/home/a" }); !errors.Is(err, config.ErrNoUserDirs) {
+		t.Fatalf("ResolveUserDirs(windows) = %v, want ErrNoUserDirs", err)
+	}
+	_, err := testGlobals("windows", map[string]string{"HOME": t.TempDir()}).configFile()
+	if !errors.Is(err, config.ErrNoUserDirs) || !strings.Contains(err.Error(), "pass --config") {
+		t.Fatalf("configFile on windows = %v, want ErrNoUserDirs telling the user to pass --config", err)
+	}
+	got, err := testGlobals("windows", map[string]string{configEnv: `C:\dwarpal\dwarpal.yaml`}).configFile()
+	if err != nil || got != `C:\dwarpal\dwarpal.yaml` {
+		t.Fatalf("configFile with DWARPAL_CONFIG on windows = %q, %v", got, err)
 	}
 }

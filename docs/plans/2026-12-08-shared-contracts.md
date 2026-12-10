@@ -716,7 +716,7 @@ func main() { os.Exit(code(run(context.Background(), os.Args[1:], os.Getenv, os.
 func run(ctx context.Context, args []string, getenv func(string) string, stdin io.Reader, stdout, stderr io.Writer) error
 ```
 
-**Global flags:** `--config` (default `dwarpal.yaml`; env `DWARPAL_CONFIG`) and `--log-level` (default `info`). Config is loaded lazily by each command that needs it; `version` never loads config.
+**Global flags:** `--config` (default: `dwarpal.yaml` in the per-user config directory, see `config.ResolveUserDirs`; env `DWARPAL_CONFIG`) and `--log-level` (default `info`). Config is loaded lazily by each command that needs it; `version` never loads config.
 
 **Version metadata:** `cmd/dwarpal/version.go` declares `var (version = "dev"; commit = ""; date = "")`, set via `-ldflags "-X main.version=… -X main.commit=… -X main.date=…"`. When unset, fall back to `runtime/debug.ReadBuildInfo` (module version, `vcs.revision`, `vcs.time`). `dwarpal version` prints one line: `dwarpal <version> (<commit>, <date>)`.
 
