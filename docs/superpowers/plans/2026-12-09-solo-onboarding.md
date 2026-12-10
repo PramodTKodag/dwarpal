@@ -38,11 +38,12 @@ Any task that needs one says **Blocked until OP-n**. Tasks 1-7 need none and com
 | `internal/config/userdirs.go` (new) | 3 | Per-user config and data directories |
 | `cmd/dwarpal/root.go` | 3, 6, 7, 9, 10, 11 | Config path resolution, command registration |
 | `internal/ingest/handler.go`, `server.go` | 4 | Host and Origin checks, `NewHandler(cfg, ...)` |
-| `internal/export/company.go`, `jsonobject.go` | 5 | Exported `EnvVar`, `TelemetryEnv`, `ValidIngestToken`, `SetStringKeys` |
-| `cmd/dwarpal/atomicfile.go`, `tokenfile.go`, `init.go` (new) | 6 | Atomic writes, token file, `init` |
+| `internal/export/company.go`, `jsonobject.go`, `setkeys.go` (new) | 5 | Exported `EnvVar`, `TelemetryEnv`, `ValidIngestToken`, `EnvOTLPHeaders`, `SetStringKeys`, `EnvOverrides`, `MaskEnvSecretsRaw` |
+| `cmd/dwarpal/fileerror.go`, `regularfile.go`, `atomicfile.go`, `tokenfile.go`, `init.go` (new) | 6 | Path-free file errors, no-follow reads, atomic writes, token file, `init` |
 | `cmd/dwarpal/report.go` (new), `export.go` | 7 | `report` |
 | `internal/clientsetup/clientsetup.go` (new) | 8 | Pure settings plan, helper JSON, helper command |
 | `cmd/dwarpal/client.go`, `settingsfile.go`, `confirm.go` (new) | 9 | `client setup|undo|token` |
+| `internal/store/store.go` | 10 | `OpenReadOnly` for doctor |
 | `cmd/dwarpal/doctor.go` (new) | 10 | `doctor` |
 | `internal/service/service.go` (new), `cmd/dwarpal/service.go` (new) | 11 | Unit files |
 | `cmd/dwarpal/solo_e2e_test.go` (new) | 12 | End to end |
@@ -58,8 +59,8 @@ Manual. No product code. It answers spec "Checks before the plan commits to the 
 - Create: `docs/superpowers/notes/2026-12-09-otlp-user-settings-spike.md`
 
 **Interfaces:**
-- Consumes: the current `dwarpal` binary (`make build` → `bin/dwarpal`).
-- Produces: evidence that Tasks 8-10 and 13 rely on: (a) OTLP env plus `otelHeadersHelper` in `~/.claude/settings.json` deliver authenticated events; (b) the helper value is run by a shell, so a command with quoted arguments and a path containing a space works; (c) receiver-down behavior; (d) which header wins when both `OTEL_EXPORTER_OTLP_HEADERS` and `otelHeadersHelper` set `Authorization`; (e) the `Host` header Claude Code sends and that it sends no `Origin`.
+- Consumes: a host-native `dwarpal` binary. `make build` builds inside the Linux dev container, so its `bin/dwarpal` cannot run on macOS. Use `make release-snapshot` (goreleaser snapshot of all six OS/arch pairs into `dist/`; no publish, sign or announce) and take this machine's binary from `dist/dwarpal_<os>_<arch>*/dwarpal` (Step 2 sets `$BIN`).
+- Produces: evidence that Tasks 6 and 8-13 rely on: (a) OTLP env plus `otelHeadersHelper` in `~/.claude/settings.json` deliver authenticated events; (b) the helper value is run by a shell, so a command with quoted arguments and a path containing a space works; (c) receiver-down behavior; (d) which header wins when both `OTEL_EXPORTER_OTLP_HEADERS` and `otelHeadersHelper` set `Authorization`; (e) the `Host` header Claude Code sends and that it sends no `Origin`; (f) when Claude Code runs the helper (session start, then once per refresh interval) and that a running session keeps sending the cached header until then.
 
 Sources to cite in the note (the spike is what proves them):
 - https://code.claude.com/docs/en/monitoring-usage
@@ -69,27 +70,40 @@ Sources to cite in the note (the spike is what proves them):
 - [ ] **Step 1: Back up the real user settings**
 
 ```bash
-cp -p ~/.claude/settings.json ~/.claude/settings.json.spike-backup 2>/dev/null || echo "no settings.json yet"
+SPIKE="/tmp/dwarpal spike"   # the space is deliberate: it tests quoting in the helper
+mkdir -p -m 0700 "$SPIKE"
+if [ -e ~/.claude/settings.json ]; then
+  cp -p ~/.claude/settings.json "$SPIKE/settings.backup" && cmp ~/.claude/settings.json "$SPIKE/settings.backup" && echo "backup verified"
+else
+  touch "$SPIKE/no-settings-before-spike" && echo "no settings.json before the spike"
+fi
 ```
+
+Do not go on unless it printed "backup verified" or "no settings.json before the spike".
 
 - [ ] **Step 2: Start a throwaway receiver with a token**
 
 ```bash
-make build
-SPIKE="/tmp/dwarpal spike"   # the space is deliberate: it tests quoting in the helper
-mkdir -p -m 0700 "$SPIKE"
+make release-snapshot
+OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+BIN=$(ls -d "$PWD"/dist/dwarpal_"$OS"_"$ARCH"*/dwarpal)   # e.g. dist/dwarpal_darwin_arm64_v8.0/dwarpal
+"$BIN" version                                              # must run on this host
 printf 'listen: 127.0.0.1:4318\ndata_dir: "%s/data"\n' "$SPIKE" > "$SPIKE/dwarpal.yaml"
-./bin/dwarpal --config "$SPIKE/dwarpal.yaml" token create > "$SPIKE/token"
+"$BIN" --config "$SPIKE/dwarpal.yaml" token create > "$SPIKE/token"
 chmod 600 "$SPIKE/token"
 cat > "$SPIKE/helper.sh" <<'EOF'
 #!/bin/sh
-# usage: helper.sh --token-file <path>
+# usage: helper.sh --token-file <path>; appends each run's time (never the token) for check (f)
 [ "$1" = "--token-file" ] || exit 64
+date -u +%H:%M:%S >> "$(dirname "$2")/helper-runs.log"
 printf '{"Authorization":"Bearer %s"}\n' "$(cat "$2")"
 EOF
 chmod 700 "$SPIKE/helper.sh"
-./bin/dwarpal --config "$SPIKE/dwarpal.yaml" --log-level debug serve
+"$BIN" --config "$SPIKE/dwarpal.yaml" --log-level debug serve
 ```
+
+Set `SPIKE` and `BIN` the same way in every terminal the later steps use.
 
 Leave `serve` running in its own terminal.
 
@@ -119,7 +133,7 @@ In a scratch git repo: `claude --permission-mode default`, ask it to run `ls`, a
 Expected in the `serve` log: a debug line `"msg":"ingested"` with `"events"` ≥ 1, and no `"ingest rejected request","status":401` line. Then:
 
 ```bash
-./bin/dwarpal --config "$SPIKE/dwarpal.yaml" suggest | head -5
+"$BIN" --config "$SPIKE/dwarpal.yaml" suggest | head -5
 ```
 
 Record: Claude Code version (`claude --version`), OS, the `ingested` log line (counts only), and whether any 401 appeared.
@@ -136,18 +150,27 @@ With `serve` stopped: start `claude`, run one approved tool call; record whether
 
 Add `"OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer dwp_wrong"` to `env`, restart `claude`, run one approved call. A `status":401` line means the static header won; an `ingested` line means the helper won. Remove the key again.
 
-- [ ] **Step 8: Restore settings and clean up**
+- [ ] **Step 7b: Check (f) — helper caching and refresh**
+
+Start `claude`, run one approved call, exit: `helper-runs.log` must gain a line at session start. Start `claude` again and keep it open. In another terminal rotate: `"$BIN" --config "$SPIKE/dwarpal.yaml" token rotate > "$SPIKE/token"`. Run one approved call in the open session. Record whether `serve` logs `status":401` (the session still sends the cached old token) and whether `helper-runs.log` gained a line. Find the helper refresh interval setting in the cited docs, start a session with it set short, repeat, and record after how long events are accepted again. Task 6's rotate message and Task 13's docs say exactly what this check shows.
+
+- [ ] **Step 8: Restore settings, then clean up**
+
+Restore first and verify. Delete nothing until the restore is proven.
 
 ```bash
-mv ~/.claude/settings.json.spike-backup ~/.claude/settings.json 2>/dev/null || rm -f ~/.claude/settings.json
-rm -rf "/tmp/dwarpal spike"
+if [ -f "$SPIKE/settings.backup" ]; then
+  cp -p "$SPIKE/settings.backup" ~/.claude/settings.json && cmp "$SPIKE/settings.backup" ~/.claude/settings.json && echo "restore verified"
+elif [ -f "$SPIKE/no-settings-before-spike" ]; then
+  mv ~/.claude/settings.json "$SPIKE/settings.spike-written" && echo "restore verified (no settings.json before the spike)"
+fi
 ```
 
-(The last two commands delete only the spike's own files; confirm with the owner before running them if anything else was put there.)
+If it did not print "restore verified", stop and restore `~/.claude/settings.json` by hand from `$SPIKE`. Only after "restore verified", and after the owner confirms nothing else was put there, remove the spike directory (it holds only the spike's own files): `rm -rf "/tmp/dwarpal spike"`.
 
 - [ ] **Step 9: Write the evidence note**
 
-Sections: Environment (Claude Code version, OS, date); Procedure (link to this task); Results (a)-(e), each PASS/FAIL with the recorded evidence; Doc citations (the three URLs, quoting the sentence that says env and `otelHeadersHelper` are read from any settings file); Consequences (which docs lines Task 13 corrects; whether Task 8 must warn about a static `OTEL_EXPORTER_OTLP_HEADERS`).
+Sections: Environment (Claude Code version, OS, date); Procedure (link to this task); Results (a)-(f), each PASS/FAIL with the recorded evidence; Doc citations (the three URLs, quoting the sentence that says env and `otelHeadersHelper` are read from any settings file); Consequences (which docs lines Task 13 corrects; whether Task 8 must warn about a static `OTEL_EXPORTER_OTLP_HEADERS`).
 
 - [ ] **Step 10: STOP condition**
 
@@ -167,12 +190,11 @@ git commit -m "docs: record user-settings OTLP and otelHeadersHelper spike"
 **Files:**
 - Modify: `internal/config/config.go:17-26` (field comments), `:56-68` (`Defaults`), `:71-90` (`Load`)
 - Test: `internal/config/config_test.go`
-- Modify: `cmd/dwarpal/export_test.go:130-137` (`TestExportCommandNeedsPublicURL`)
 - Modify: `docs/plans/2026-12-08-shared-contracts.md:281-282,316`
 
 **Interfaces:**
 - Consumes: nothing new.
-- Produces: `config.Defaults().Listen == "127.0.0.1:4318"`; after `config.Load`, a plain-HTTP loopback config with no `public_url` has `PublicURL == "http://<loopback literal>:<port>"` (`localhost` becomes `127.0.0.1`, matching what `serve` binds). TLS configs keep an empty `PublicURL`, so `jobs.ErrPublicURLRequired` still guards team exports.
+- Produces: `config.Defaults().Listen == "127.0.0.1:4318"`; after `config.Load`, a plain-HTTP loopback config with no `public_url` and a non-zero port has `PublicURL == "http://<loopback literal>:<port>"` (`localhost` becomes `127.0.0.1`, matching what `serve` binds). Port 0 derives nothing (cmd tests use `127.0.0.1:0`, `cmd/dwarpal/main_test.go:110`). TLS configs keep an empty `PublicURL`, so `jobs.ErrPublicURLRequired` still guards team exports.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -211,6 +233,16 @@ func TestLoadDerivesPublicURLOnPlainLoopback(t *testing.T) {
 				t.Fatalf("PublicURL = %q, want %q", got.PublicURL, tt.want)
 			}
 		})
+	}
+}
+
+func TestLoadDerivesNothingForPortZero(t *testing.T) {
+	got, err := Load(writeConfig(t, "listen: 127.0.0.1:0\ndata_dir: /d\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PublicURL != "" {
+		t.Fatalf("PublicURL = %q, want empty: port 0 is chosen at bind time", got.PublicURL)
 	}
 }
 
@@ -258,6 +290,9 @@ func (c *Config) derivePublicURL() {
 	if err != nil || !IsLoopbackHost(host) {
 		return // Validate reports the listen problem
 	}
+	if port == "0" {
+		return // the kernel picks the port at bind time, so no URL can name it now
+	}
 	if host == "localhost" {
 		host = "127.0.0.1"
 	}
@@ -265,22 +300,9 @@ func (c *Config) derivePublicURL() {
 }
 ```
 
-- [ ] **Step 4: Fix the export test that relied on an empty loopback `public_url`**
+- [ ] **Step 4: Confirm the cmd tests need no change**
 
-Replace the body of `TestExportCommandNeedsPublicURL` in `cmd/dwarpal/export_test.go` so it uses a TLS config (Load does not open the cert files):
-
-```go
-func TestExportCommandNeedsPublicURL(t *testing.T) {
-	_, dataDir := writeReplayConfig(t)
-	seedReplayState(t, dataDir)
-	cfg := filepath.Join(t.TempDir(), "dwarpal.yaml")
-	writeTestFile(t, cfg, "listen: \":8443\"\ntls:\n  cert_file: /c\n  key_file: /k\ndata_dir: "+dataDir+"\n")
-	r := runCLI(t, nil, exportArgs(cfg, t.TempDir(), filepath.Join(t.TempDir(), "out"))...)
-	if !errors.Is(r.err, jobs.ErrPublicURLRequired) || code(r.err) != 1 {
-		t.Fatalf("err = %v (code %d), want ErrPublicURLRequired and exit code 1", r.err, code(r.err))
-	}
-}
-```
+`writeConfig` (`cmd/dwarpal/main_test.go:110`) uses `listen: 127.0.0.1:0`, which derives no `public_url`, so `TestExportCommandNeedsPublicURL` (`export_test.go:130`) still gets `jobs.ErrPublicURLRequired` unchanged. Tests that export use `writeExportConfig`, which sets `public_url`.
 
 - [ ] **Step 5: Run to verify they pass**
 
@@ -289,12 +311,12 @@ Expected: PASS.
 
 - [ ] **Step 6: Update the shared contracts**
 
-In `docs/plans/2026-12-08-shared-contracts.md`: line 281 comment → `// default "127.0.0.1:4318"`; line 282 comment → `// derived from listen in plain loopback mode; required by export with TLS`; after line 316 add `- With no TLS and a loopback listen, Load derives an empty PublicURL as http://<listen>, with localhost written as 127.0.0.1.`
+In `docs/plans/2026-12-08-shared-contracts.md`: line 281 comment → `// default "127.0.0.1:4318"`; line 282 comment → `// derived from listen in plain loopback mode; required by export with TLS`; after line 316 add `- With no TLS and a loopback listen on a non-zero port, Load derives an empty PublicURL as http://<listen>, with localhost written as 127.0.0.1.`
 
 - [ ] **Step 7: Commit**
 
 ```bash
-git add internal/config cmd/dwarpal/export_test.go docs/plans/2026-12-08-shared-contracts.md
+git add internal/config docs/plans/2026-12-08-shared-contracts.md
 git commit -m "feat(config): default to loopback listen and derive public_url"
 ```
 
@@ -317,7 +339,7 @@ git commit -m "feat(config): default to loopback listen and derive public_url"
   - `var config.ErrNoUserDirs`
   - `globals.goos string`, set once in `newRootCmd` to `runtime.GOOS`; every per-user lookup in `cmd/dwarpal` reads it, so the Windows path is testable on the Linux test container.
   - `func (g *globals) configFile() (string, error)` in `cmd/dwarpal`: `--config`, then `DWARPAL_CONFIG`, then `<UserDirs.Config>/dwarpal.yaml`. The current-directory `dwarpal.yaml` fallback is removed. Docker (`DWARPAL_CONFIG` set in the image), Compose and docker-e2e keep working because they always pass an explicit path.
-  - **Windows:** there is no per-user default. With no `--config` and no `DWARPAL_CONFIG`, `configFile` returns an error wrapping `config.ErrNoUserDirs` whose text says "pass --config or set DWARPAL_CONFIG". This is a runtime check: no build tags, no Windows directories. The Windows release still builds.
+  - **Windows:** there is no per-user default. With no `--config` and no `DWARPAL_CONFIG`, `configFile` returns an error wrapping `config.ErrNoUserDirs` whose text says "pass --config or set DWARPAL_CONFIG". `ErrNoUserDirs` itself names no flag; each caller says only what it is missing (Task 6's `initDataDir` says "pass --data-dir"). This is a runtime check: no build tags, no Windows directories. The Windows release still builds.
 
 - [ ] **Step 1: Write the failing resolver tests**
 
@@ -396,8 +418,8 @@ const (
 )
 
 // ErrNoUserDirs means there is no per-user default: the OS is not macOS or Linux (Windows is
-// unsupported here on purpose), or HOME is not an absolute path.
-var ErrNoUserDirs = errors.New("unsupported: no per-user dwarpal directory on this OS (macOS and Linux only); pass --config or set DWARPAL_CONFIG")
+// unsupported here on purpose), or HOME is not an absolute path. Callers add which flag is missing.
+var ErrNoUserDirs = errors.New("unsupported: no per-user dwarpal directory (macOS and Linux only, with an absolute HOME)")
 
 // UserDirs are the per-user directories of a solo install.
 type UserDirs struct {
@@ -443,7 +465,7 @@ Expected: PASS.
 
 - [ ] **Step 5: Write the failing CLI tests**
 
-Append to `cmd/dwarpal/main_test.go` (add `runtime` to imports):
+Append to `cmd/dwarpal/main_test.go`:
 
 ```go
 func TestConfigDefaultsToPerUserDir(t *testing.T) {
@@ -490,7 +512,7 @@ func TestConfigFileOnWindowsNeedsExplicitPath(t *testing.T) {
 }
 ```
 
-Imports for these tests: `io`, `runtime`, `github.com/spf13/cobra` (add whichever `main_test.go` lacks).
+`main_test.go` already imports `errors`, `io`, `os`, `path/filepath` and `strings`; add `runtime`, `github.com/PramodTKodag/dwarpal/internal/config` and `github.com/spf13/cobra`.
 
 - [ ] **Step 6: Run to verify they fail**
 
@@ -513,7 +535,7 @@ func (g *globals) configFile() (string, error) {
 	}
 	dirs, err := config.ResolveUserDirs(g.goos, g.getenv)
 	if err != nil {
-		return "", fmt.Errorf("config path: %w", err)
+		return "", fmt.Errorf("config path: pass --config or set %s: %w", configEnv, err)
 	}
 	return filepath.Join(dirs.Config, config.ConfigFileName), nil
 }
@@ -555,6 +577,7 @@ git commit -m "feat(config): resolve per-user config and data directories"
 - Modify: `internal/ingest/server.go:159` (call site)
 - Create: `internal/ingest/handler_host_test.go`
 - Modify tests (every `httptest.NewRequest` site, `example.com` Host → loopback): `internal/ingest/handler_test.go:60,65,156,184,185,210`, `internal/ingest/privacy_test.go:164`, `internal/ingest/handler_hardening_test.go:56,124,137,252`, `cmd/dwarpal/main_test.go:335,354`, `cmd/dwarpal/healthcheck_test.go:125`
+- Modify: `internal/ingest/server_hardening_test.go:288` (the one hand-written raw request: `Host: dwarpal` → `Host: 127.0.0.1`)
 - Modify: `docs/plans/2026-12-08-shared-contracts.md:420-422`
 
 **Interfaces:**
@@ -577,7 +600,9 @@ import (
 	"github.com/PramodTKodag/dwarpal/internal/config"
 )
 
-func tlsConfigFor(publicURL string) config.Config {
+// teamConfig is a TLS config with the given public_url. (server.go already has a
+// tlsConfigFor, so this helper has a different name.)
+func teamConfig(publicURL string) config.Config {
 	c := config.Defaults()
 	c.Listen = ":4318"
 	c.TLS = config.TLS{CertFile: "/c", KeyFile: "/k"}
@@ -589,7 +614,7 @@ func TestHandlerHostCheck(t *testing.T) {
 	plain := config.Defaults()
 	plainWithURL := config.Defaults()
 	plainWithURL.PublicURL = "http://dwarpal.example.test:4318"
-	team := tlsConfigFor("https://dwarpal.example.test:8443")
+	team := teamConfig("https://dwarpal.example.test:8443")
 	tests := []struct {
 		name string
 		cfg  config.Config
@@ -611,7 +636,7 @@ func TestHandlerHostCheck(t *testing.T) {
 		{"public_url lookalike", team, "dwarpal.example.test.attacker.example", http.StatusMisdirectedRequest},
 		{"loopback still allowed with TLS", team, "127.0.0.1:8443", http.StatusOK},
 		// docker-e2e: TLS, public_url https://localhost:<port>, probes and posts to https://127.0.0.1:<port>.
-		{"docker-e2e pattern", tlsConfigFor("https://localhost:18443"), "127.0.0.1:18443", http.StatusOK},
+		{"docker-e2e pattern", teamConfig("https://localhost:18443"), "127.0.0.1:18443", http.StatusOK},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -686,7 +711,8 @@ func newFixtureWithoutToken(t *testing.T) *fixture {
 	return newFixtureFor(t, config.Defaults())
 }
 
-// newFixtureFor is newFixtureWithoutToken with an explicit config, plus the test token.
+// newFixtureFor is a handler built from cfg over a store with no ingest token. Callers that
+// need the token create it, as newFixture does.
 ```
 
 Move the existing body of `newFixtureWithoutToken` into `newFixtureFor(t *testing.T, cfg config.Config) *fixture` and change its last line to `handler: NewHandler(cfg, st, r, logger)`. `TestHandlerHostCheck` needs no token (it probes `/healthz`), so `newFixtureFor` does not set one. Add:
@@ -701,7 +727,7 @@ func newLoopbackRequest(method, target string, body io.Reader) *http.Request {
 }
 ```
 
-Replace `httptest.NewRequest(` with `newLoopbackRequest(` at `handler_test.go:65,156,185,210`, `privacy_test.go:164`, `handler_hardening_test.go:56,124,137,252`. Change `handler_test.go:184` to `NewHandler(config.Defaults(), st, r, ...)`. In `cmd/dwarpal/main_test.go:335` add `req.Host = "127.0.0.1:4318"` after `httptest.NewRequest`; at `main_test.go:354` and `healthcheck_test.go:125` pass `config.Defaults()` as the first argument (the healthcheck test server is reached through a real client at `127.0.0.1:<port>`, so its Host is allowed).
+Replace `httptest.NewRequest(` with `newLoopbackRequest(` at `handler_test.go:65,156,185,210`, `privacy_test.go:164`, `handler_hardening_test.go:56,124,137,252`. In `server_hardening_test.go:288` (`TestServeShutdownIsBoundedWhenARequestHangs`) change the raw request line `Host: dwarpal\r\n` to `Host: 127.0.0.1\r\n`: with `Host: dwarpal` the request would get 421 before it takes a decode slot, and the test would stop testing a hung decode. A grep for `Host:` and `\r\n` under `internal/` and `cmd/` finds no other hand-written request; the `server_test.go` requests (`postFixture`) go through a real client to `srv.url` (`127.0.0.1:<port>`), so their Host is allowed. Change `handler_test.go:184` to `NewHandler(config.Defaults(), st, r, ...)`. In `cmd/dwarpal/main_test.go:335` add `req.Host = "127.0.0.1:4318"` after `httptest.NewRequest`; at `main_test.go:354` and `healthcheck_test.go:125` pass `config.Defaults()` as the first argument (the healthcheck test server is reached through a real client at `127.0.0.1:<port>`, so its Host is allowed).
 
 - [ ] **Step 2: Run to verify they fail**
 
@@ -799,12 +825,13 @@ git commit -m "feat(ingest): refuse unknown Host with 421 and any Origin with 40
 
 ### Task 5: export — expose the telemetry env and a key-level settings merge
 
-`clientsetup` (Task 8) needs the telemetry variables and an order-preserving merge of string keys. This task exports the minimum from `export` so nothing is duplicated.
+`clientsetup` (Task 8) needs the telemetry variables, an order-preserving merge of string keys, the override check and a format-keeping mask. This task exports the minimum from `export` so nothing is duplicated.
 
 **Files:**
-- Modify: `internal/export/company.go:58,100-106,132-175`
-- Modify: `internal/export/jsonobject.go` (add `setStrings`)
+- Modify: `internal/export/company.go:28-56,58,100-106,132-220`
+- Modify: `internal/export/jsonobject.go` (add `setStrings`, `presentKeys`)
 - Create: `internal/export/setkeys.go`, `internal/export/setkeys_test.go`
+- Test: `internal/export/company_test.go` (`MaskEnvSecretsRaw`)
 - Modify: `docs/plans/2026-12-08-shared-contracts.md:632` area (export section)
 
 **Interfaces:**
@@ -813,6 +840,9 @@ git commit -m "feat(ingest): refuse unknown Host with 421 and any Origin with 40
   - `type export.EnvVar struct{ Name, Value string }` (renames unexported `envVar{name, value}`)
   - `func export.TelemetryEnv(t export.Telemetry) []export.EnvVar` (renames `telemetryEnv`)
   - `func export.ValidIngestToken(token string) bool` (renames `validIngestToken`)
+  - `const export.EnvOTLPHeaders = "OTEL_EXPORTER_OTLP_HEADERS"` (renames `envOTLPHeaders`)
+  - `func export.EnvOverrides(settings []byte, extra ...string) ([]string, error)` — the env keys present in `settings` among `logsOverrideKeys` (the one list, unexported, also used by `setTelemetryEnv`), then `extra`, in that order; parsed with `parseObject`, so key matching is exact (a lowercase key is a different variable)
+  - `func export.MaskEnvSecretsRaw(settings []byte) ([]byte, error)` — `MaskEnvSecrets` without re-encoding: each secret value under the top-level `env` becomes `"***"` in place and every other byte is kept, so a diff shows every byte a rewrite changes on disk. `MaskEnvSecrets` (export's `diff.patch`, deliberately re-encoded) is unchanged
   - `type export.KeyChange struct{ Key string; Replaced bool }` — `Key` is a top-level key or `env.<NAME>`; `Replaced` is false when the key was added
   - `func export.SetStringKeys(existing []byte, env, top []export.EnvVar) (out []byte, changes []export.KeyChange, err error)` — returns `existing` unchanged (not re-encoded) when `changes` is empty
 
@@ -901,22 +931,83 @@ func TestSetStringKeysRefusesInvalidSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestEnvOverrides(t *testing.T) {
+	in := []byte(`{"env":{"OTEL_EXPORTER_OTLP_HEADERS":"s3cret","otel_exporter_otlp_logs_endpoint":"x",` +
+		`"OTEL_EXPORTER_OTLP_LOGS_HEADERS":"s3cret"},"a":{"env":{"OTEL_EXPORTER_OTLP_LOGS_PROTOCOL":"grpc"}}}`)
+	got, err := EnvOverrides(in, EnvOTLPHeaders)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exact keys only (a lowercase name is another variable) and only the top-level env.
+	want := []string{"OTEL_EXPORTER_OTLP_LOGS_HEADERS", EnvOTLPHeaders}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("overrides (-want +got):\n%s", diff)
+	}
+	if got, err := EnvOverrides(nil); err != nil || len(got) != 0 {
+		t.Fatalf("EnvOverrides(nil) = %v, %v", got, err)
+	}
+	if _, err := EnvOverrides([]byte(`{"env":"s3cret"}`)); !errors.Is(err, ErrInvalidSettings) || strings.Contains(err.Error(), "s3cret") {
+		t.Fatalf("env not an object: %v", err)
+	}
+}
+```
+
+Append to `internal/export/company_test.go`:
+
+```go
+func TestMaskEnvSecretsRawKeepsEveryOtherByte(t *testing.T) {
+	in := "{\"model\":\"opus\",\n\t\"env\": {\"API_KEY\" :  \"s3cret\", \"OTEL_LOGS_EXPORTER\":\"otlp\", \"N\": 3, \"O\": {\"k\": \"s3cret\"}},\n" +
+		"\t\"a\": {\"env\": {\"KEEP\": \"v\"}}}"
+	want := "{\"model\":\"opus\",\n\t\"env\": {\"API_KEY\" :  \"***\", \"OTEL_LOGS_EXPORTER\":\"otlp\", \"N\": \"***\", \"O\": \"***\"},\n" +
+		"\t\"a\": {\"env\": {\"KEEP\": \"v\"}}}"
+	got, err := MaskEnvSecretsRaw([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(want, string(got)); diff != "" {
+		t.Fatalf("masked (-want +got):\n%s", diff)
+	}
+}
+
+func TestMaskEnvSecretsRawRefusesLikeMaskEnvSecrets(t *testing.T) {
+	if got, err := MaskEnvSecretsRaw(nil); got != nil || err != nil {
+		t.Fatalf("MaskEnvSecretsRaw(nil) = %q, %v; want nil, nil", got, err)
+	}
+	for _, in := range []string{`{"env":"SECRET-VALUE"}`, `{"env":{"A":"SECRET-VALUE"`, `{"env":{"A":"SECRET-VALUE"}} x`} {
+		_, err := MaskEnvSecretsRaw([]byte(in))
+		if !errors.Is(err, ErrInvalidSettings) || strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("%q: err = %v, want ErrInvalidSettings without the value", in, err)
+		}
+	}
+}
 ```
 
 - [ ] **Step 2: Run to verify it fails**
 
 Run: `make test PKG=./internal/export`
-Expected: FAIL to compile (`undefined: EnvVar`, `undefined: SetStringKeys`).
+Expected: FAIL to compile (`undefined: EnvVar`, `undefined: SetStringKeys`, `undefined: EnvOverrides`, `undefined: MaskEnvSecretsRaw`).
 
-- [ ] **Step 3: Rename the three identifiers**
+- [ ] **Step 3: Rename the four identifiers**
 
-In `company.go`: `type envVar struct{ name, value string }` → `type EnvVar struct{ Name, Value string }` with doc `// EnvVar is one settings key and its string value.`; `telemetryEnv` → `TelemetryEnv` (doc: `// TelemetryEnv lists the variables Claude Code needs to send tool-call events, in output order.`), its literals become `{"CLAUDE_CODE_ENABLE_TELEMETRY", "1"}` (positional, unchanged) and `EnvVar{envOTLPHeaders, ...}`; `validIngestToken` → `ValidIngestToken` (doc unchanged, starting `// ValidIngestToken accepts ...`). Update the callers in `validateTelemetry` and `setTelemetryEnv`, and any test in `internal/export` that calls the old names.
+In `company.go`: `type envVar struct{ name, value string }` → `type EnvVar struct{ Name, Value string }` with doc `// EnvVar is one settings key and its string value.`; `telemetryEnv` → `TelemetryEnv` (doc: `// TelemetryEnv lists the variables Claude Code needs to send tool-call events, in output order.`), its literals become `{"CLAUDE_CODE_ENABLE_TELEMETRY", "1"}` (positional, unchanged) and `EnvVar{envOTLPHeaders, ...}`; `validIngestToken` → `ValidIngestToken` (doc unchanged, starting `// ValidIngestToken accepts ...`); `envOTLPHeaders` → `EnvOTLPHeaders` (doc: `// EnvOTLPHeaders is the static OTLP headers variable; it carries the ingest token.`; move it out of the unexported const block). Update the callers in `validateTelemetry`, `setTelemetryEnv`, `warnNoIngestToken`, `TelemetryEnv`, and the tests in `internal/export` that use the old names (`company_test.go:65,386`).
 
-- [ ] **Step 4: Add `setStrings` and route `setTelemetryEnv` through it**
+- [ ] **Step 4: Add `setStrings` and `presentKeys` and route `setTelemetryEnv` through them**
 
 Append to `jsonobject.go`:
 
 ```go
+// presentKeys returns the keys o holds, in the order of keys.
+func presentKeys(o *object, keys []string) []string {
+	var out []string
+	for _, k := range keys {
+		if _, ok := o.get(k); ok {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
 // setStrings sets each value on o, skipping keys that already hold it, and reports the keys it
 // changed in input order.
 func setStrings(o *object, vars []EnvVar) []KeyChange {
@@ -944,7 +1035,9 @@ Replace the first loop of `setTelemetryEnv` (`company.go:141-147`) with:
 	}
 ```
 
-- [ ] **Step 5: Add `SetStringKeys`**
+and its `logsOverrideKeys` loop (`company.go:149-154`) with `for _, key := range presentKeys(env, logsOverrideKeys) {` (body unchanged, no `if`).
+
+- [ ] **Step 5: Add `SetStringKeys`, `EnvOverrides` and `MaskEnvSecretsRaw`**
 
 `internal/export/setkeys.go`:
 
@@ -990,22 +1083,117 @@ func SetStringKeys(existing []byte, env, top []EnvVar) (out []byte, changes []Ke
 	}
 	return out, changes, nil
 }
+
+// EnvOverrides names the env keys in settings that take precedence over the telemetry Dwarpal
+// writes: the logs-specific OTLP keys, then any extra key the caller does not write itself, in
+// that order. It reads key names only, never values. Invalid input wraps ErrInvalidSettings.
+func EnvOverrides(settings []byte, extra ...string) ([]string, error) {
+	root, err := parseObject(settings)
+	if err != nil {
+		return nil, fmt.Errorf("env overrides: %w", err)
+	}
+	env, err := childObject(root, "env")
+	if err != nil {
+		return nil, fmt.Errorf("env overrides: %w", err)
+	}
+	return append(presentKeys(env, logsOverrideKeys), presentKeys(env, extra)...), nil
+}
+```
+
+Append to `company.go`, after `MaskEnvSecrets` (add `"encoding/json"` to its imports):
+
+```go
+// MaskEnvSecretsRaw is MaskEnvSecrets without re-encoding: each secret value under the top-level
+// env is replaced by "***" where it stands and every other byte is kept, so a diff against it
+// shows every change a rewrite makes on disk. nil or JSON-whitespace-only input is returned as
+// is. Errors never carry a value.
+func MaskEnvSecretsRaw(settings []byte) ([]byte, error) {
+	if len(bytes.Trim(settings, jsonWhitespace)) == 0 {
+		return settings, nil
+	}
+	root, err := parseObject(settings) // one parser decides what is valid
+	if err != nil {
+		return nil, fmt.Errorf("mask env: %w", err)
+	}
+	if _, err := childObject(root, "env"); err != nil {
+		return nil, fmt.Errorf("mask env: %w", err)
+	}
+	spans, err := secretEnvSpans(settings)
+	if err != nil {
+		return nil, fmt.Errorf("mask env: %w", err)
+	}
+	out := make([]byte, 0, len(settings))
+	last := 0
+	for _, sp := range spans {
+		out = append(out, settings[last:sp[0]]...)
+		out = append(out, `"`+maskedValue+`"`...)
+		last = sp[1]
+	}
+	return append(out, settings[last:]...), nil
+}
+
+// secretEnvSpans returns the byte ranges [start, end) of the top-level env values isPublicEnv
+// does not name. data has passed parseObject, so env, if present, is an object.
+func secretEnvSpans(data []byte) ([][2]int, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if _, err := dec.Token(); err != nil { // '{'
+		return nil, syntaxError(dec)
+	}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return nil, syntaxError(dec)
+		}
+		if key == "env" {
+			return envValueSpans(dec)
+		}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return nil, syntaxError(dec)
+		}
+	}
+	return nil, nil
+}
+
+// envValueSpans reads the env object at dec. A decoded RawMessage holds the value's exact bytes
+// and InputOffset then points just past them, so the span is [offset-len, offset).
+func envValueSpans(dec *json.Decoder) ([][2]int, error) {
+	if _, err := dec.Token(); err != nil { // '{'
+		return nil, syntaxError(dec)
+	}
+	var spans [][2]int
+	for dec.More() {
+		nameTok, err := dec.Token()
+		if err != nil {
+			return nil, syntaxError(dec)
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, syntaxError(dec)
+		}
+		if name, _ := nameTok.(string); !isPublicEnv(name) {
+			end := int(dec.InputOffset())
+			spans = append(spans, [2]int{end - len(value), end})
+		}
+	}
+	return spans, nil
+}
 ```
 
 - [ ] **Step 6: Run to verify they pass**
 
 Run: `make test PKG=./internal/export`
-Expected: PASS, including every existing `CompanySettings` and golden test (behavior unchanged).
+Expected: PASS, including every existing `CompanySettings`, `MaskEnvSecrets` and golden test (behavior unchanged).
 
 - [ ] **Step 7: Update the shared contracts**
 
-In the `internal/export` section of `shared-contracts.md` (near line 632) add the five exported identifiers with the signatures from this task's Interfaces block.
+In the `internal/export` section of `shared-contracts.md` (near line 632) add the eight exported identifiers with the signatures from this task's Interfaces block.
 
 - [ ] **Step 8: Commit**
 
 ```bash
 git add internal/export docs/plans/2026-12-08-shared-contracts.md
-git commit -m "refactor(export): export telemetry env and an order-preserving key merge"
+git commit -m "refactor(export): export telemetry env, key merge, override check and raw mask"
 ```
 
 ---
@@ -1014,9 +1202,10 @@ git commit -m "refactor(export): export telemetry env and an order-preserving ke
 
 **Files:**
 - Modify: `internal/config/config.go` (add `SoloYAML`), test in `internal/config/config_test.go`
-- Create: `cmd/dwarpal/atomicfile.go`, `cmd/dwarpal/tokenfile.go`, `cmd/dwarpal/init.go`
+- Create: `cmd/dwarpal/fileerror.go`, `cmd/dwarpal/regularfile.go`, `cmd/dwarpal/atomicfile.go`, `cmd/dwarpal/tokenfile.go`, `cmd/dwarpal/init.go`
+- Create: `cmd/dwarpal/openflags_unix.go`, `cmd/dwarpal/openflags_other.go` (mirror `internal/jobs/openflags_*.go`, which are unexported)
 - Create: `cmd/dwarpal/tokenfile_test.go`, `cmd/dwarpal/init_test.go`
-- Modify: `cmd/dwarpal/root.go:44` (register `newInitCmd(g)`)
+- Modify: `cmd/dwarpal/root.go:43` (register `newInitCmd(g)`)
 - Modify: `cmd/dwarpal/token.go` (`issueToken` keeps an existing token file in sync on rotate; Steps 11-15, own commit)
 - Test: `cmd/dwarpal/token_file_sync_test.go` (new)
 - Modify: `docs/plans/2026-12-08-shared-contracts.md` command table (`:726-734`)
@@ -1025,14 +1214,19 @@ git commit -m "refactor(export): export telemetry env and an order-preserving ke
 - Consumes: `config.ResolveUserDirs`, `config.TokenFileName`, `globals.goos`, `(g *globals) configFile()` (Task 3); `export.ValidIngestToken` (Task 5); `newToken()`, `ingest.HashToken`, `store.Open`, `(*store.Store).CreateIngestTokenHash/SetIngestTokenHash/IngestTokenHash`.
 - Produces:
   - `func config.SoloYAML(dataDir string) ([]byte, error)`
-  - `func writeFileAtomic(path string, data []byte, perm os.FileMode) error`
+  - `func fileError(op, name string, err error) error` — wraps a file error under a fixed name (`ingest-token`, `dwarpal.yaml`, `config dir`), dropping the path an `*fs.PathError` or `*os.LinkError` carries and keeping the cause (`errors.Is(err, fs.ErrNotExist)` still works). Same pattern as `jobs.exportError` (`internal/jobs/output.go:100`) and `jobs.readError` (`internal/jobs/repos.go:298`). Every file error in `cmd/dwarpal` added by this plan goes through it.
+  - `const nonBlockFlag`, `const readOpenFlags` (unix: `O_NONBLOCK`, `O_NONBLOCK|O_NOFOLLOW`; `!unix`: 0)
+  - `func openRegularFile(path, name string) (*os.File, fs.FileInfo, error)` — Lstat refuses a non-regular file (`errNotRegularFile`); opens with `readOpenFlags` (a FIFO swapped in cannot block, a symlink swapped in fails); checks the opened fd is regular and `os.SameFile` with the Lstat (`errFileChanged`). Errors go through `fileError` under `name`. Used by `readTokenFile` and Task 9's `readSettingsFile`
+  - `type pendingFile`; `func stageFile(path string, data []byte, perm os.FileMode) (*pendingFile, error)`; `(*pendingFile).commit() error`; `(*pendingFile).discard()` (nil-safe) — a written, synced temp file next to `path`, renamed over it only on `commit`
+  - `func writeFileAtomic(path string, data []byte, perm os.FileMode) error` (`stageFile` then `commit`)
   - `func tokenFilePath(configPath string) string` → `filepath.Join(filepath.Dir(configPath), config.TokenFileName)`
-  - `func readTokenFile(path string) (string, error)`; sentinels `errTokenFileExposed`, `errTokenFileInvalid`
+  - `func readTokenFile(path string) (string, error)` — `openRegularFile`, then the fd's mode (skipped on Windows, like `store.checkMode`). Sentinels `errTokenFileExposed`, `errTokenFileInvalid`
   - `func (g *globals) initDataDir(flag string) (string, error)` (uses `g.goos`)
-  - `func syncTokenFile(path, token string) (updated bool, err error)`: rewrites the token file (0600, atomic) only when it already exists; never creates one
+  - `func replaceTokenFile(path, token string, setHash func() error) (updated bool, err error)` — with no file at `path` it only runs `setHash`. Otherwise: stage the new file (0600) → `setHash` → rename. Staging or `setHash` failing removes the temp and changes nothing. A rename failing after `setHash` returns an error wrapping `errTokenFileNotUpdated`
+  - `func (g *globals) finishRotate(token string, updated bool, err error) error` — prints the token once unless nothing changed; on `errTokenFileNotUpdated` it still prints the token (the server already accepts only it) and returns how to recover
   - `init` flags: `--data-dir`, `--replace-config`, `--replace-token`. `--replace-token` stays because it is the only way to recreate a **lost** token file: `token rotate` updates an existing file but never creates one. A mismatched file is fixed with `token rotate`.
-  - `token rotate`: same output as today (the token once on stdout); additionally, when `ingest-token` exists next to the config file (where `init` writes it), it is rewritten with the new token (0600, atomic) **before** the hash is stored, so a failed write changes nothing. With no token file, none is created. `token create` is unchanged.
-  - **Windows:** with no `--config` and no `DWARPAL_CONFIG`, `init` fails with the `config.ErrNoUserDirs` error from Task 3 ("pass --config or set DWARPAL_CONFIG") before creating anything. With `--config` but no `--data-dir`, it fails with the same sentinel wrapped as `init: default data dir: ...; pass --data-dir`. No Windows directories are invented.
+  - `token rotate`: same output as today (the token once on stdout); additionally, when `ingest-token` exists next to the config file (where `init` writes it), `replaceTokenFile` updates it. The stderr notice says what Task 1 check (f) shows: Claude Code caches the helper's output until its refresh interval, so running sessions keep sending the old token and get 401 until they refresh or restart. With no token file, none is created. `token create` is unchanged.
+  - **Windows:** with no `--config` and no `DWARPAL_CONFIG`, `init` fails with the `config.ErrNoUserDirs` error wrapped by Task 3's `configFile` ("pass --config or set DWARPAL_CONFIG") before creating anything. With a config path but no `--data-dir`, it fails with `ErrNoUserDirs` wrapped as `init: data dir: pass --data-dir: ...` and does not mention `--config`. No Windows directories are invented.
 
 - [ ] **Step 1: Write the failing `SoloYAML` test**
 
@@ -1095,10 +1289,14 @@ package main
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 const fileToken = "dwp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
@@ -1140,6 +1338,44 @@ func TestReadTokenFile(t *testing.T) {
 	}
 }
 
+// A FIFO at the token path must fail fast, never block waiting for a writer.
+func TestReadTokenFileRefusesFIFOWithoutBlocking(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no FIFOs")
+	}
+	fifo := filepath.Join(t.TempDir(), "fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := readTokenFile(fifo); done <- err }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errNotRegularFile) {
+			t.Fatalf("err = %v, want errNotRegularFile", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("readTokenFile blocked on a FIFO")
+	}
+}
+
+// File errors name a fixed file name, never the path (it can hold a user name).
+func TestFileErrorsNameNoPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private-user-name")
+	if err := os.Mkdir(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	err := writeFileAtomic(filepath.Join(dir, "ingest-token"), []byte("x"), 0o600)
+	if !errors.Is(err, fs.ErrPermission) || strings.Contains(err.Error(), "private-user-name") {
+		t.Fatalf("unwritable dir: err = %v, want ErrPermission without the path", err)
+	}
+	_, err = readTokenFile(filepath.Join(dir, "missing"))
+	if !errors.Is(err, fs.ErrNotExist) || strings.Contains(err.Error(), "private-user-name") {
+		t.Fatalf("missing file: err = %v, want ErrNotExist without the path", err)
+	}
+}
+
 func TestWriteFileAtomic(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "f")
 	for _, body := range []string{"one", "two"} {
@@ -1166,24 +1402,133 @@ func TestWriteFileAtomic(t *testing.T) {
 
 Run: `make test PKG=./cmd/dwarpal` → FAIL (`undefined: readTokenFile`).
 
+`cmd/dwarpal/fileerror.go`:
+
+```go
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+)
+
+// fileError wraps err for the file called name (a fixed name such as ingest-token, never a
+// path). It drops the path of an *fs.PathError or *os.LinkError, which can hold a user name,
+// and keeps the cause, so errors.Is(err, fs.ErrNotExist) still works. jobs.exportError and
+// jobs.readError do the same for their files.
+func fileError(op, name string, err error) error {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+		err = fmt.Errorf("%s: %w", pathErr.Op, pathErr.Err)
+	}
+	if linkErr, ok := errors.AsType[*os.LinkError](err); ok {
+		err = fmt.Errorf("%s: %w", linkErr.Op, linkErr.Err)
+	}
+	return fmt.Errorf("%s %s: %w", op, name, err)
+}
+```
+
+`cmd/dwarpal/openflags_unix.go`:
+
+```go
+//go:build unix
+
+package main
+
+import "syscall"
+
+// nonBlockFlag keeps opening a FIFO or device from blocking. It does not change reads of a
+// regular file.
+const nonBlockFlag = syscall.O_NONBLOCK
+
+// readOpenFlags close the window between readTokenFile's Lstat and its open: a FIFO or device
+// swapped in does not block the open, and a symlink swapped in fails it.
+const readOpenFlags = nonBlockFlag | syscall.O_NOFOLLOW
+```
+
+`cmd/dwarpal/openflags_other.go`:
+
+```go
+//go:build !unix
+
+package main
+
+// readOpenFlags is empty where the platform has no O_NOFOLLOW; readTokenFile's SameFile check
+// still refuses a file swapped in after the Lstat.
+const readOpenFlags = 0
+
+// nonBlockFlag is empty where the platform has no O_NONBLOCK for opening.
+const nonBlockFlag = 0
+```
+
+`cmd/dwarpal/regularfile.go`:
+
+```go
+package main
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+)
+
+var (
+	errNotRegularFile = errors.New("not a regular file")
+	errFileChanged    = errors.New("file changed while opening")
+)
+
+// openRegularFile opens a regular file for reading. A symlink, FIFO or device is refused before
+// the open; readOpenFlags keep one swapped in after the Lstat from blocking or being followed,
+// and the opened descriptor is checked again. Errors name the file as name, never its path.
+func openRegularFile(path, name string) (*os.File, fs.FileInfo, error) {
+	before, err := os.Lstat(path)
+	if err != nil {
+		return nil, nil, fileError("read", name, err)
+	}
+	if !before.Mode().IsRegular() {
+		return nil, nil, fileError("read", name, errNotRegularFile)
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|readOpenFlags, 0) //nolint:gosec // G304: callers pass a fixed per-user file
+	if err != nil {
+		return nil, nil, fileError("read", name, err)
+	}
+	opened, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, fileError("read", name, err)
+	}
+	// SameFile alone is not enough: a FIFO swapped in can reuse the checked file's inode.
+	if !opened.Mode().IsRegular() || !os.SameFile(before, opened) {
+		_ = f.Close()
+		return nil, nil, fileError("read", name, errFileChanged)
+	}
+	return f, opened, nil
+}
+```
+
 `cmd/dwarpal/atomicfile.go`:
 
 ```go
 package main
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 )
 
-// writeFileAtomic writes data to a temp file next to path with perm, syncs it and renames it
-// over path, so a reader sees the old file or the new one, never a partial one.
-func writeFileAtomic(path string, data []byte, perm os.FileMode) (err error) {
+// pendingFile is a fully written, synced temp file next to path, waiting to replace it.
+type pendingFile struct {
+	tmp, path string
+}
+
+// stageFile writes data with perm to a temp file in path's directory and syncs it. Nothing at
+// path changes until commit. Errors name path's base name only.
+func stageFile(path string, data []byte, perm os.FileMode) (_ *pendingFile, err error) {
 	name := filepath.Base(path)
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+name+".tmp-*")
 	if err != nil {
-		return fmt.Errorf("write %s: %w", name, err)
+		return nil, fileError("write", name, err)
 	}
 	defer func() {
 		if err != nil {
@@ -1192,19 +1537,44 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) (err error) {
 		}
 	}()
 	if err = tmp.Chmod(perm); err != nil {
-		return fmt.Errorf("write %s: %w", name, err)
+		return nil, fileError("write", name, err)
 	}
 	if _, err = tmp.Write(data); err != nil {
-		return fmt.Errorf("write %s: %w", name, err)
+		return nil, fileError("write", name, err)
 	}
 	if err = tmp.Sync(); err != nil {
-		return fmt.Errorf("write %s: %w", name, err)
+		return nil, fileError("write", name, err)
 	}
 	if err = tmp.Close(); err != nil {
-		return fmt.Errorf("write %s: %w", name, err)
+		return nil, fileError("write", name, err)
 	}
-	if err = os.Rename(tmp.Name(), path); err != nil {
-		return fmt.Errorf("write %s: %w", name, err)
+	return &pendingFile{tmp: tmp.Name(), path: path}, nil
+}
+
+// commit renames the staged file over path, so a reader sees the old file or the new one.
+func (p *pendingFile) commit() error {
+	if err := os.Rename(p.tmp, p.path); err != nil {
+		return fileError("write", filepath.Base(p.path), err)
+	}
+	return nil
+}
+
+// discard removes the staged file. It is safe on nil and after commit.
+func (p *pendingFile) discard() {
+	if p != nil {
+		_ = os.Remove(p.tmp)
+	}
+}
+
+// writeFileAtomic replaces path with data (perm) through a synced temp file and a rename.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	pending, err := stageFile(path, data, perm)
+	if err != nil {
+		return err
+	}
+	if err := pending.commit(); err != nil {
+		pending.discard()
+		return err
 	}
 	return nil
 }
@@ -1217,10 +1587,10 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/PramodTKodag/dwarpal/internal/config"
@@ -1241,34 +1611,22 @@ func tokenFilePath(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), config.TokenFileName)
 }
 
-// readTokenFile reads the ingest token from a regular file only its owner can access. A symlink
-// is refused, and the opened file must be the one that was checked.
+// readTokenFile reads the ingest token from a regular file only its owner can access (see
+// openRegularFile). Errors name the file, never its path or content.
 func readTokenFile(path string) (string, error) {
-	before, err := os.Lstat(path)
+	const name = config.TokenFileName
+	f, opened, err := openRegularFile(path, name)
 	if err != nil {
-		return "", fmt.Errorf("read token file: %w", err)
-	}
-	if !before.Mode().IsRegular() {
-		return "", errors.New("read token file: not a regular file")
-	}
-	if before.Mode().Perm()&0o077 != 0 {
-		return "", errTokenFileExposed
-	}
-	f, err := os.Open(path) //nolint:gosec // G304: the path is the config directory plus a fixed name
-	if err != nil {
-		return "", fmt.Errorf("read token file: %w", err)
+		return "", err
 	}
 	defer func() { _ = f.Close() }()
-	opened, err := f.Stat()
-	if err != nil {
-		return "", fmt.Errorf("read token file: %w", err)
-	}
-	if !os.SameFile(before, opened) {
-		return "", errors.New("read token file: file changed while opening")
+	// Windows has no POSIX mode bits; there the directory ACLs apply (as in store.checkMode).
+	if runtime.GOOS != "windows" && opened.Mode().Perm()&0o077 != 0 {
+		return "", errTokenFileExposed
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxTokenFileBytes))
 	if err != nil {
-		return "", fmt.Errorf("read token file: %w", err)
+		return "", fileError("read", name, err)
 	}
 	token := strings.TrimSpace(string(data))
 	if !export.ValidIngestToken(token) {
@@ -1452,8 +1810,8 @@ func TestInitOnWindowsNeedsExplicitPaths(t *testing.T) {
 		t.Fatalf("init on windows = %v, want ErrNoUserDirs telling the user to pass --config", err)
 	}
 	g := testGlobals("windows", map[string]string{configEnv: filepath.Join(home, "dwarpal.yaml")})
-	if err := g.runInit(context.Background(), initOptions{}); !errors.Is(err, config.ErrNoUserDirs) || !strings.Contains(err.Error(), "pass --data-dir") {
-		t.Fatalf("init on windows without --data-dir = %v, want ErrNoUserDirs telling the user to pass --data-dir", err)
+	if err := g.runInit(context.Background(), initOptions{}); !errors.Is(err, config.ErrNoUserDirs) || !strings.Contains(err.Error(), "pass --data-dir") || strings.Contains(err.Error(), "--config") {
+		t.Fatalf("init on windows without --data-dir = %v, want ErrNoUserDirs asking only for --data-dir", err)
 	}
 	if entries, _ := os.ReadDir(home); len(entries) != 0 {
 		t.Fatalf("init on windows created %d entries before refusing", len(entries))
@@ -1498,6 +1856,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -1583,7 +1942,7 @@ func (g *globals) initDataDir(flag string) (string, error) {
 	}
 	dirs, err := config.ResolveUserDirs(g.goos, g.getenv)
 	if err != nil {
-		return "", fmt.Errorf("init: default data dir: %w; pass --data-dir", err)
+		return "", fmt.Errorf("init: data dir: pass --data-dir: %w", err)
 	}
 	return dirs.Data, nil
 }
@@ -1597,13 +1956,13 @@ func within(dir, path string) bool {
 // ensurePrivateDir creates dir with 0700 and refuses an existing one others can access.
 func ensurePrivateDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("init: config dir: %w", err)
+		return fmt.Errorf("init: %w", fileError("create", "config dir", err))
 	}
 	info, err := os.Stat(dir)
 	if err != nil {
-		return fmt.Errorf("init: config dir: %w", err)
+		return fmt.Errorf("init: %w", fileError("check", "config dir", err))
 	}
-	if info.Mode().Perm()&0o077 != 0 {
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		return errors.New("init: config dir is accessible by group or others; run chmod 700 on it")
 	}
 	return nil
@@ -1614,7 +1973,7 @@ func (g *globals) initConfig(path, dataDir string, opts initOptions) (config.Con
 	_, statErr := os.Lstat(path)
 	exists := statErr == nil
 	if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
-		return config.Config{}, fmt.Errorf("init: config: %w", statErr)
+		return config.Config{}, fmt.Errorf("init: %w", fileError("check", config.ConfigFileName, statErr))
 	}
 	if exists && !opts.replaceConfig {
 		cfg, err := config.Load(path)
@@ -1688,7 +2047,7 @@ func (g *globals) initToken(ctx context.Context, dataDir, tokenPath string, repl
 }
 ```
 
-Register it in `root.go:44`: add `newInitCmd(g)` to `root.AddCommand(...)`.
+Register it in `root.go:43`: add `newInitCmd(g)` to `root.AddCommand(...)`.
 
 - [ ] **Step 8: Run to verify they pass**
 
@@ -1708,7 +2067,7 @@ git commit -m "feat(cmd): add init for a solo per-user setup"
 
 - [ ] **Step 11: Write the failing `token rotate` file-sync tests**
 
-`token rotate` must keep `ingest-token` valid, so the `client token` helper never goes stale. It updates the file only when it already exists; it never creates one (a team server, configured with an explicit `--config` and no `init`, keeps no plaintext on disk).
+`token rotate` must keep `ingest-token` valid, so the `client token` helper never goes stale. It updates the file only when it already exists; it never creates one (a team server, configured with an explicit `--config` and no `init`, keeps no plaintext on disk). Order: stage the new file (0600) → store the hash → rename. Each failure branch has a test.
 
 `cmd/dwarpal/token_file_sync_test.go`:
 
@@ -1716,7 +2075,9 @@ git commit -m "feat(cmd): add init for a solo per-user setup"
 package main
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -1726,6 +2087,8 @@ import (
 	"github.com/PramodTKodag/dwarpal/internal/config"
 	"github.com/PramodTKodag/dwarpal/internal/ingest"
 )
+
+var errHashStore = errors.New("store refused the hash")
 
 func TestTokenRotateUpdatesTokenFile(t *testing.T) {
 	env, dirs := soloHome(t)
@@ -1755,6 +2118,9 @@ func TestTokenRotateUpdatesTokenFile(t *testing.T) {
 	if strings.Count(r.stdout, got) != 1 {
 		t.Fatal("rotate must print the token exactly once")
 	}
+	if !strings.Contains(r.stderr, "restart") {
+		t.Errorf("rotate does not tell the user that running sessions keep the old token:\n%s", r.stderr)
+	}
 	r.stdout = "" // stdout is the one place rotate prints it, by design
 	assertTokenNowhere(t, got, dirs.Data, r)
 }
@@ -1772,7 +2138,8 @@ func TestTokenRotateWithoutTokenFileCreatesNone(t *testing.T) {
 	}
 }
 
-func TestTokenRotateFileWriteFailureChangesNothing(t *testing.T) {
+// Branch 1: the new file cannot be staged. Nothing changes and no token is printed.
+func TestTokenRotateStageFailureChangesNothing(t *testing.T) {
 	env, dirs := soloHome(t)
 	if r := runCLI(t, env, "init"); r.err != nil {
 		t.Fatalf("init: %v", r.err)
@@ -1795,41 +2162,112 @@ func TestTokenRotateFileWriteFailureChangesNothing(t *testing.T) {
 		t.Fatal("a failed rotate changed the token file or the stored hash")
 	}
 }
+
+// Branch 2: storing the hash fails. The staged file is removed and the token file is unchanged.
+func TestReplaceTokenFileHashFailureChangesNothing(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, config.TokenFileName)
+	writeTestFile(t, path, fileToken+"\n")
+	_, err := replaceTokenFile(path, "dwp_new", func() error { return errHashStore })
+	if !errors.Is(err, errHashStore) {
+		t.Fatalf("err = %v, want the store error", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != fileToken+"\n" {
+		t.Fatal("token file changed although the hash was not stored")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatalf("staged file left behind: %d entries", len(entries))
+	}
+}
+
+// Branch 3: the rename fails after the hash was stored. The caller learns the file is stale.
+func TestReplaceTokenFileRenameFailureAfterHash(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, config.TokenFileName)
+	writeTestFile(t, path, fileToken+"\n")
+	hashStored := false
+	updated, err := replaceTokenFile(path, "dwp_new", func() error {
+		hashStored = true
+		return os.Chmod(dir, 0o500) // the rename that follows is refused
+	})
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if !hashStored || updated || !errors.Is(err, errTokenFileNotUpdated) || strings.Contains(err.Error(), dir) {
+		t.Fatalf("hashStored %v, updated %v, err %v; want errTokenFileNotUpdated without the path", hashStored, updated, err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != fileToken+"\n" {
+		t.Fatal("token file changed although the rename failed")
+	}
+}
+
+// After branch 3 the server accepts only the new token, so it is printed once, with recovery steps.
+func TestFinishRotatePrintsTokenWhenFileIsStale(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	g := &globals{stdout: &stdout, stderr: &stderr}
+	err := g.finishRotate("dwp_new", false, fmt.Errorf("token file: %w", errTokenFileNotUpdated))
+	if !errors.Is(err, errTokenFileNotUpdated) || strings.Contains(err.Error(), "dwp_new") {
+		t.Fatalf("err = %v, want errTokenFileNotUpdated without the token", err)
+	}
+	if strings.Count(stdout.String(), "dwp_new") != 1 || strings.Contains(stderr.String(), "dwp_new") {
+		t.Fatalf("token must be on stdout exactly once: stdout %q, stderr %q", stdout.String(), stderr.String())
+	}
+}
 ```
 
-(The tests run as a non-root user in the dev container, so the 0500 directory really refuses writes.)
+(The tests run as a non-root user in the dev container, so a 0500 directory really refuses writes.)
 
 - [ ] **Step 12: Run to verify they fail**
 
 Run: `make test PKG=./cmd/dwarpal`
-Expected: FAIL in `TestTokenRotateUpdatesTokenFile` (the file still holds the old token) and in `TestTokenRotateFileWriteFailureChangesNothing` (rotate succeeds and prints a token).
+Expected: FAIL to compile (`undefined: replaceTokenFile`, `errTokenFileNotUpdated`, `finishRotate`).
 
 - [ ] **Step 13: Implement**
 
-Append to `cmd/dwarpal/tokenfile.go` (add `io/fs` to its imports):
+Append to `cmd/dwarpal/tokenfile.go` (add `"fmt"` and `"io/fs"` to its imports):
 
 ```go
-// syncTokenFile rewrites an existing token file with token (0600, atomic) and reports whether it
-// did. It never creates the file: only init decides that a token file exists.
-func syncTokenFile(path, token string) (updated bool, err error) {
+// errTokenFileNotUpdated means the new token's hash is stored but ingest-token still holds the
+// old token.
+var errTokenFileNotUpdated = errors.New("the new token is active, but ingest-token still holds the old one")
+
+// replaceTokenFile runs setHash and, when a token file exists at path, moves it to token in the
+// only safe order: stage the new file (0600), store the hash, rename. If staging or setHash
+// fails, the staged file is removed and nothing has changed. If the rename fails after setHash,
+// the error wraps errTokenFileNotUpdated. It never creates a token file: only init does that.
+func replaceTokenFile(path, token string, setHash func() error) (updated bool, err error) {
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+		return false, setHash()
 	} else if err != nil {
-		return false, fmt.Errorf("token file: %w", err)
+		return false, fileError("check", config.TokenFileName, err)
 	}
-	if err := writeFileAtomic(path, []byte(token+"\n"), 0o600); err != nil {
-		return false, fmt.Errorf("token file: %w", err)
+	pending, err := stageFile(path, []byte(token+"\n"), 0o600)
+	if err != nil {
+		return false, err
+	}
+	if err := setHash(); err != nil {
+		pending.discard()
+		return false, err
+	}
+	if err := pending.commit(); err != nil {
+		pending.discard()
+		return false, fmt.Errorf("%w: %w", errTokenFileNotUpdated, err)
 	}
 	return true, nil
 }
 ```
 
-In `cmd/dwarpal/token.go`, `issueToken` resolves the config path itself (it needs the path for the token file) and, for rotate, writes the file before storing the hash. If the file write fails, nothing has changed and no token is printed; if storing the hash then fails, `doctor` reports the mismatch and a second `token rotate` repairs it.
+In `cmd/dwarpal/token.go` add the notices and replace `issueToken` (it resolves the config path itself, because it needs it for the token file):
 
 ```go
-// issueToken stores the hash of a new token and prints the token once to stdout.
-// create stores atomically only if no token exists; rotate replaces the stored hash and, when
-// an ingest-token file exists next to the config (init writes one), rewrites it first.
+const (
+	saveTokenNotice   = "Save this token now; dwarpal stores only its hash and cannot show it again."
+	rotateTokenNotice = "Updated ingest-token. Claude Code sessions that are already running keep sending " +
+		"the old token, and dwarpal refuses their events, until they re-run the headers helper; " +
+		"restart them to switch now."
+)
+
+// issueToken stores the hash of a new token and prints the token once to stdout. create stores
+// only if no token exists. rotate replaces the stored hash and, when an ingest-token file exists
+// next to the config (init writes one), updates it through replaceTokenFile.
 func (g *globals) issueToken(ctx context.Context, replace bool) error {
 	cfgPath, err := g.configFile()
 	if err != nil {
@@ -1847,34 +2285,52 @@ func (g *globals) issueToken(ctx context.Context, replace bool) error {
 
 	token := newToken()
 	hash := ingest.HashToken(token)
-	fileUpdated := false
-	if replace {
-		if fileUpdated, err = syncTokenFile(tokenFilePath(cfgPath), token); err != nil {
+	if !replace {
+		switch err := st.CreateIngestTokenHash(ctx, hash); {
+		case errors.Is(err, store.ErrExists):
+			return errTokenExists
+		case err != nil:
 			return fmt.Errorf("token: %w", err)
 		}
-		err = st.SetIngestTokenHash(ctx, hash)
-	} else {
-		err = st.CreateIngestTokenHash(ctx, hash)
+		return g.printToken(token, saveTokenNotice)
 	}
+	updated, err := replaceTokenFile(tokenFilePath(cfgPath), token, func() error {
+		return st.SetIngestTokenHash(ctx, hash)
+	})
+	return g.finishRotate(token, updated, err)
+}
+
+// finishRotate reports a rotate. Before the hash is stored any error means nothing changed, so
+// no token is printed. Once it is stored the token is printed even if ingest-token is stale,
+// because the server now accepts only the new token.
+func (g *globals) finishRotate(token string, updated bool, err error) error {
 	switch {
-	case errors.Is(err, store.ErrExists):
-		return errTokenExists
+	case errors.Is(err, errTokenFileNotUpdated):
+		printErr := g.printToken(token, "")
+		return errors.Join(printErr, fmt.Errorf("token: %w; put the token printed above into "+
+			"ingest-token next to dwarpal.yaml with mode 0600, or run dwarpal token rotate again", err))
 	case err != nil:
 		return fmt.Errorf("token: %w", err)
+	case updated:
+		return g.printToken(token, rotateTokenNotice)
+	default:
+		return g.printToken(token, saveTokenNotice)
 	}
+}
+
+// printToken prints token once to stdout and notice, if any, to stderr.
+func (g *globals) printToken(token, notice string) error {
 	if _, err := fmt.Fprintln(g.stdout, token); err != nil {
 		return fmt.Errorf("token: stored, but writing it to stdout failed (%w); run `dwarpal token rotate` to issue a new one", err)
 	}
-	if fileUpdated {
-		fmt.Fprintln(g.stderr, "Updated ingest-token next to dwarpal.yaml; Claude Code uses the new token on its next export.")
-		return nil
+	if notice != "" {
+		fmt.Fprintln(g.stderr, notice)
 	}
-	fmt.Fprintln(g.stderr, "Save this token now; dwarpal stores only its hash and cannot show it again.")
 	return nil
 }
 ```
 
-Add `"github.com/PramodTKodag/dwarpal/internal/config"` to `token.go`'s imports. `token create` is unchanged in behavior: on a solo install `init` already created the token, so `create` fails with `errTokenExists` before anything is written.
+Add `"github.com/PramodTKodag/dwarpal/internal/config"` to `token.go`'s imports. `token create` is unchanged in behavior: on a solo install `init` already created the token, so `create` fails with `errTokenExists` before anything is written. If Task 1 check (f) shows that sessions pick up the new token without a restart, change `rotateTokenNotice` (and its test) to say so instead.
 
 - [ ] **Step 14: Run to verify they pass**
 
@@ -1894,14 +2350,14 @@ git commit -m "feat(cmd): keep the ingest-token file in sync on token rotate"
 
 **Files:**
 - Create: `cmd/dwarpal/report.go`, `cmd/dwarpal/report_test.go`
-- Modify: `cmd/dwarpal/export.go` (`runExport` returns the result), `cmd/dwarpal/root.go:44`
+- Modify: `cmd/dwarpal/export.go` (`runExport` returns the result), `cmd/dwarpal/root.go:43`
 - Modify: `docs/plans/2026-12-08-shared-contracts.md` command table
 
 **Interfaces:**
 - Consumes: `runSuggest(ctx, cfg, jobs.Options, io.Writer, *slog.Logger) error`, `runReplay(ctx, cfg, jobs.Options, format string, io.Writer, *slog.Logger) error` (returns an error wrapping `errReplayFailed` after printing a failed report), `jobs.ExportOptions`, `jobs.DefaultOutDir`, `export.SafeText`.
-- Produces: `func runExport(ctx context.Context, cfg config.Config, opts jobs.ExportOptions, stdout io.Writer, logger *slog.Logger) (jobs.ExportResult, error)`; `func runReport(ctx context.Context, cfg config.Config, opts jobs.ExportOptions, stdout io.Writer, logger *slog.Logger) error`. `report --repos <dir> --out <dir>`; exit 2 when replay fails, with no skip flag.
+- Produces: `func runExport(ctx context.Context, cfg config.Config, opts jobs.ExportOptions, stdout io.Writer, logger *slog.Logger) (jobs.ExportResult, error)`; `func runReport(ctx context.Context, cfg config.Config, opts jobs.ExportOptions, stdout io.Writer, logger *slog.Logger) error`. `report --repos <dir> --out <dir> [--ingest-token-file <file>]`; exit 2 when replay fails, with no skip flag. Without `--ingest-token-file`, report uses `ingest-token` next to the config file when it exists (Task 6 `tokenFilePath`), so a solo install never sees export's `warnNoIngestToken` (`internal/export/company.go:38-40`), and that warning's `--ingest-token-file` advice is a flag report really has.
 
-Note on the gate test: `learn` never proposes a rule that covers a human-rejected unit (`internal/learn/learn.go:101-139`), so a replay run right after a fresh `suggest` passes by construction; the gate is defense in depth. The tests therefore check that a replay failure maps to exit 2 through `report`'s wrapping and that `report` has no skip flag; the replay failure path itself stays covered by `TestReplayCommandOverBroadExitsTwo`.
+Note on the gate test: a replay failure cannot be produced through `runReport` from real data. `runReport` runs `suggest` first, `learn` never proposes a rule that covers a human-rejected unit (`internal/learn/learn.go:101-139`), and `jobs.Suggest` and `jobs.Replay` read the same window with the same `Now` (`internal/jobs/suggest.go:47`, `internal/jobs/replay.go:56`), so replay right after suggest passes by construction; the gate is defense in depth. `TestReportWrapsStepErrorsAndStops` therefore calls `runReport` with a real failing step (the job lock held, `jobs.ErrLocked`) and asserts `errors.Is` through `runReport`'s `%w` wrap and that nothing is written; the exit-2 mapping of `errReplayFailed` through that same wrap, and the missing skip flag, are asserted directly. The replay failure path itself stays covered by `TestReplayCommandOverBroadExitsTwo` (`cmd/dwarpal/replay_test.go:119`).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1911,15 +2367,25 @@ Note on the gate test: `learn` never proposes a rule that covers a human-rejecte
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/PramodTKodag/dwarpal/internal/config"
+	"github.com/PramodTKodag/dwarpal/internal/jobs"
 )
 
 func TestReportRunsSuggestReplayExport(t *testing.T) {
 	cfg, _ := writeSuggestConfig(t)
+	appendPublicURL(t, cfg)
 	reposDir := t.TempDir()
 	writeCheckout(t, reposDir, "web", "git@github.com:acme/web.git")
 	out := filepath.Join(t.TempDir(), "dwarpal-out")
@@ -1935,6 +2401,25 @@ func TestReportRunsSuggestReplayExport(t *testing.T) {
 	}
 }
 
+// A solo install has ingest-token next to dwarpal.yaml; report uses it, so export's
+// "No ingest token was given ... --ingest-token-file" warning never appears.
+func TestReportUsesTokenFileNextToConfig(t *testing.T) {
+	cfg, _ := writeSuggestConfig(t)
+	appendPublicURL(t, cfg)
+	if err := writeFileAtomic(tokenFilePath(cfg), []byte(fileToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reposDir := t.TempDir()
+	writeCheckout(t, reposDir, "web", "git@github.com:acme/web.git")
+	r := runCLI(t, nil, "--config", cfg, "report", "--repos", reposDir, "--out", filepath.Join(t.TempDir(), "out"))
+	if r.err != nil {
+		t.Fatalf("report: %v\n%s", r.err, r.stderr)
+	}
+	if out := r.stdout + r.stderr; strings.Contains(out, "No ingest token was given") || strings.Contains(out, fileToken) {
+		t.Fatalf("report warned about a missing token or printed it:\n%s", out)
+	}
+}
+
 func TestReportNeedsRepos(t *testing.T) {
 	cfg, _ := writeSuggestConfig(t)
 	r := runCLI(t, nil, "--config", cfg, "report")
@@ -1943,7 +2428,25 @@ func TestReportNeedsRepos(t *testing.T) {
 	}
 }
 
-func TestReportReplayFailureExitsTwo(t *testing.T) {
+func TestReportWrapsStepErrorsAndStops(t *testing.T) {
+	cfgPath, dataDir := writeSuggestConfig(t)
+	appendPublicURL(t, cfgPath)
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "out")
+	opts := jobs.ExportOptions{Options: jobs.Options{Now: time.Now().UTC(), ReposDir: t.TempDir()}, OutDir: out}
+	err = jobs.WithLock(dataDir, func() error { // another job holds the lock: suggest fails
+		return runReport(context.Background(), cfg, opts, io.Discard, slog.New(slog.DiscardHandler))
+	})
+	if !errors.Is(err, jobs.ErrLocked) || !strings.HasPrefix(err.Error(), "report: ") {
+		t.Fatalf("runReport err = %v, want jobs.ErrLocked wrapped with %%w under report:", err)
+	}
+	if _, statErr := os.Stat(out); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Fatal("report wrote output after a failed step")
+	}
+	// runReport wraps the replay step the same way, so a failed replay exits 2.
 	if got := code(fmt.Errorf("report: %w", fmt.Errorf("%w: 1 calls", errReplayFailed))); got != 2 {
 		t.Fatalf("code = %d, want 2", got)
 	}
@@ -1953,16 +2456,13 @@ func TestReportReplayFailureExitsTwo(t *testing.T) {
 			t.Errorf("report must not offer --%s", name)
 		}
 	}
-	if !errors.Is(fmt.Errorf("report: %w", errReplayFailed), errReplayFailed) {
-		t.Fatal("report wrapping hides errReplayFailed")
-	}
 }
 ```
 
 - [ ] **Step 2: Run to verify they fail**
 
 Run: `make test PKG=./cmd/dwarpal`
-Expected: FAIL (`unknown command "report"`, `undefined: newReportCmd`).
+Expected: FAIL (`unknown command "report"`, `undefined: newReportCmd`, `undefined: runReport`).
 
 - [ ] **Step 3: Implement**
 
@@ -1975,8 +2475,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -1997,16 +2499,27 @@ func newReportCmd(g *globals) *cobra.Command {
 		Short: "Suggest, replay and export in one step; exit 2 when replay fails",
 		Long: "Runs suggest, then replay, then export into --out, and prints the result and the diff.\n" +
 			"Replay is a mandatory gate: if it fails, report stops with exit code 2 and writes nothing.\n" +
-			"Each step takes the job lock on its own; export replays the exact rules it writes again.",
+			"Each step takes the job lock on its own; export replays the exact rules it writes again.\n" +
+			"The company file gets the ingest token from --ingest-token-file, else from ingest-token next to dwarpal.yaml.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			logger, err := g.logger(false)
 			if err != nil {
 				return err
 			}
-			cfg, err := g.loadConfig()
+			cfgPath, err := g.configFile()
 			if err != nil {
 				return err
+			}
+			cfg, err := config.Load(cfgPath)
+			if err != nil {
+				return err
+			}
+			if opts.IngestTokenFile == "" {
+				// init writes ingest-token next to the config; use it when it is there.
+				if _, err := os.Lstat(tokenFilePath(cfgPath)); !errors.Is(err, fs.ErrNotExist) {
+					opts.IngestTokenFile = tokenFilePath(cfgPath)
+				}
 			}
 			opts.Now = time.Now().UTC()
 			return runReport(cmd.Context(), cfg, opts, g.stdout, logger)
@@ -2015,6 +2528,7 @@ func newReportCmd(g *globals) *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&opts.ReposDir, "repos", "", "directory whose immediate children are git checkouts (required)")
 	f.StringVar(&opts.OutDir, "out", jobs.DefaultOutDir, "directory that receives one export-<timestamp> folder per run")
+	f.StringVar(&opts.IngestTokenFile, "ingest-token-file", "", "file holding the ingest token (default: ingest-token next to dwarpal.yaml, if present)")
 	if err := cmd.MarkFlagRequired("repos"); err != nil {
 		panic(fmt.Sprintf("report: mark --repos required: %v", err)) // programming error: flag defined above
 	}
@@ -2065,7 +2579,7 @@ Expected: PASS. The `--- `/`+++ ` lines come from the company file, which every 
 
 - [ ] **Step 5: Docs and commit**
 
-Add `| \`report\` | \`--repos\` (required), \`--out\` |` to the shared-contracts command table, then:
+Add `| \`report\` | \`--repos\` (required), \`--out\`, \`--ingest-token-file\` |` to the shared-contracts command table, then:
 
 ```bash
 git add cmd/dwarpal docs/plans/2026-12-08-shared-contracts.md
@@ -2084,7 +2598,7 @@ git commit -m "feat(cmd): add report to run suggest, replay and export in one st
 - Modify: `AGENTS.md` (core list: add `clientsetup`)
 
 **Interfaces:**
-- Consumes: `export.TelemetryEnv`, `export.Telemetry`, `export.EnvVar`, `export.KeyChange`, `export.SetStringKeys`, `export.MaskEnvSecrets`, `export.UnifiedDiff`, `export.ValidIngestToken`, `export.ErrNoEndpoint`, `export.ErrInvalidIngestToken`, `export.ErrInvalidSettings`.
+- Consumes: `export.TelemetryEnv`, `export.Telemetry`, `export.EnvVar`, `export.KeyChange`, `export.SetStringKeys`, `export.EnvOverrides`, `export.EnvOTLPHeaders`, `export.MaskEnvSecretsRaw`, `export.UnifiedDiff`, `export.ValidIngestToken`, `export.ErrNoEndpoint`, `export.ErrInvalidIngestToken`, `export.ErrInvalidSettings`.
 - Produces:
   - `const clientsetup.HelperKey = "otelHeadersHelper"`
   - `type clientsetup.Input struct{ Existing []byte; Endpoint, HelperCommand string }` (`Existing` nil = no file)
@@ -2095,7 +2609,7 @@ git commit -m "feat(cmd): add report to run suggest, replay and export in one st
   - `func clientsetup.HelperCommand(executable, configPath string) string`
   - `var clientsetup.ErrNoHelperCommand`
 
-The plan never writes `OTEL_EXPORTER_OTLP_HEADERS`: the token reaches Claude Code only through the helper. Re-encoding uses `export`'s 2-space format, which is the format Claude Code writes; the diff compares the masked, re-encoded forms so env secrets never reach the terminal.
+The plan never writes `OTEL_EXPORTER_OTLP_HEADERS`: the token reaches Claude Code only through the helper. Re-encoding uses `export`'s 2-space format, which is the format Claude Code writes. The diff compares the raw old bytes with the new bytes, both through `export.MaskEnvSecretsRaw`: env secrets never reach the terminal, and any reformatting the write causes is shown, because the user confirms exactly what lands on disk. Override warnings come from `export.EnvOverrides` (export's one `logsOverrideKeys` list, plus `EnvOTLPHeaders`, which `client setup` does not write).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -2181,6 +2695,20 @@ func containsChange(cs []export.KeyChange, want export.KeyChange) bool {
 		}
 	}
 	return false
+}
+
+func TestNewPlanDiffShowsReformatting(t *testing.T) {
+	in := []byte(`{"model":"opus","env":{"ANTHROPIC_API_KEY":"sk-ant-s3cret"}}`) // one line on disk
+	p, err := NewPlan(Input{Existing: in, Endpoint: endpoint, HelperCommand: helper})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(p.Diff, `-{"model":"opus","env":{"ANTHROPIC_API_KEY":"***"}}`) {
+		t.Fatalf("diff hides that the one-line file is rewritten:\n%s", p.Diff)
+	}
+	if strings.Contains(p.Diff, "sk-ant-s3cret") {
+		t.Fatal("diff shows an env secret")
+	}
 }
 
 func TestNewPlanTouchesOnlyEnvAndHelper(t *testing.T) {
@@ -2319,10 +2847,8 @@ Expected: FAIL to compile (`undefined: NewPlan`).
 package clientsetup
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/PramodTKodag/dwarpal/internal/export"
@@ -2336,14 +2862,6 @@ const diffPath = ".claude/settings.json"
 
 // ErrNoHelperCommand means the caller gave no helper command.
 var ErrNoHelperCommand = errors.New("helper command is empty")
-
-// overrideKeys are env keys that, left in place, change where or how telemetry is sent.
-var overrideKeys = []string{
-	"OTEL_EXPORTER_OTLP_HEADERS",
-	"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
-	"OTEL_EXPORTER_OTLP_LOGS_HEADERS",
-	"OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
-}
 
 // Input is what NewPlan needs. Existing is nil when the settings file does not exist.
 type Input struct {
@@ -2374,11 +2892,17 @@ func NewPlan(in Input) (Plan, error) {
 	if err != nil {
 		return Plan{}, fmt.Errorf("client setup plan: %w", err)
 	}
-	warnings, err := overrideWarnings(out)
+	// A static OTEL_EXPORTER_OTLP_HEADERS is an override here: client setup sends the token
+	// through the helper and never writes that key.
+	overrides, err := export.EnvOverrides(out, export.EnvOTLPHeaders)
 	if err != nil {
 		return Plan{}, fmt.Errorf("client setup plan: %w", err)
 	}
-	p := Plan{New: out, Changes: changes, Warnings: warnings}
+	p := Plan{New: out, Changes: changes}
+	for _, key := range overrides {
+		p.Warnings = append(p.Warnings, fmt.Sprintf(
+			"env.%s is set and overrides what dwarpal configures; remove it so telemetry reaches dwarpal.", key))
+	}
 	if len(changes) > 0 {
 		if p.Diff, err = MaskedDiff(in.Existing, out); err != nil {
 			return Plan{}, fmt.Errorf("client setup plan: %w", err)
@@ -2387,35 +2911,18 @@ func NewPlan(in Input) (Plan, error) {
 	return p, nil
 }
 
-// MaskedDiff is a unified diff of two settings files with every secret env value masked.
-// old nil means the file is new; new nil means the file is removed.
+// MaskedDiff is a unified diff of two settings files as they are on disk, with every secret env
+// value masked in place. old nil means the file is new; new nil means the file is removed.
 func MaskedDiff(old, new []byte) (string, error) {
-	oldMasked, err := export.MaskEnvSecrets(old)
+	oldMasked, err := export.MaskEnvSecretsRaw(old)
 	if err != nil {
 		return "", err
 	}
-	newMasked, err := export.MaskEnvSecrets(new)
+	newMasked, err := export.MaskEnvSecretsRaw(new)
 	if err != nil {
 		return "", err
 	}
 	return export.UnifiedDiff(diffPath, oldMasked, newMasked), nil
-}
-
-// overrideWarnings names env keys that would send telemetry elsewhere or with other headers.
-func overrideWarnings(settings []byte) ([]string, error) {
-	var doc struct {
-		Env map[string]json.RawMessage `json:"env"`
-	}
-	if err := json.Unmarshal(settings, &doc); err != nil {
-		return nil, fmt.Errorf("%w: env", export.ErrInvalidSettings)
-	}
-	var out []string
-	for _, key := range overrideKeys {
-		if _, ok := doc.Env[key]; ok {
-			out = append(out, fmt.Sprintf("env.%s is set and overrides what dwarpal configures; remove it so telemetry reaches dwarpal.", key))
-		}
-	}
-	return slices.Clip(out), nil
 }
 
 // HeadersJSON is what `dwarpal client token` prints for otelHeadersHelper.
@@ -2464,7 +2971,7 @@ Review every generated file before committing. `testdata/new-file.json` must equ
 }
 ```
 
-Check by eye that `new-file.diff` starts `--- /dev/null`, that `merge.json` keeps `model`, `permissions`, `hooks` and `ANTHROPIC_API_KEY` in their places, and that `merge.diff` shows `***` for `ANTHROPIC_API_KEY`. Then run: `make test PKG=./internal/clientsetup`
+Check by eye that `new-file.diff` starts `--- /dev/null`, that `merge.json` keeps `model`, `permissions`, `hooks` and `ANTHROPIC_API_KEY` in their places, and that `merge.diff` shows `***` for `ANTHROPIC_API_KEY` and also shows the one-line `"allow": ["Bash(make test)"]` array becoming three lines (the reformat the write really does). Then run: `make test PKG=./internal/clientsetup`
 Expected: PASS.
 
 - [ ] **Step 5: Run the fuzz target briefly**
@@ -2490,15 +2997,22 @@ git commit -m "feat(clientsetup): plan the user settings edit for client setup"
 **Files:**
 - Create: `cmd/dwarpal/client.go`, `cmd/dwarpal/settingsfile.go`, `cmd/dwarpal/confirm.go`
 - Create: `cmd/dwarpal/client_test.go`, `cmd/dwarpal/confirm_test.go`
-- Modify: `cmd/dwarpal/root.go:44`, shared-contracts command table
+- Modify: `cmd/dwarpal/root.go:43`, shared-contracts command table
 
 **Interfaces:**
-- Consumes: `clientsetup.NewPlan`, `clientsetup.MaskedDiff`, `clientsetup.HeadersJSON`, `clientsetup.HelperCommand`, `clientsetup.HelperKey` (Task 8); `writeFileAtomic`, `readTokenFile`, `tokenFilePath` (Task 6); `(g *globals) configFile()`, `loadConfig()` (Task 3).
+- Consumes: `clientsetup.NewPlan`, `clientsetup.MaskedDiff`, `clientsetup.HeadersJSON`, `clientsetup.HelperCommand`, `clientsetup.HelperKey` (Task 8); `fileError`, `openRegularFile`, `stageFile`, `writeFileAtomic`, `readTokenFile`, `tokenFilePath` (Task 6); `(g *globals) configFile()` (Task 3).
 - Produces:
   - `func confirm(in io.Reader, prompt io.Writer, yes bool, question string) error`; `errConfirmationRequired`, `errNotConfirmed`
-  - `type settingsFile struct{ path string; data []byte; exists bool; perm os.FileMode }`, `func readSettingsFile(path string) (settingsFile, error)`, `func (s settingsFile) unchanged() (bool, error)`, `func userSettingsPath(getenv func(string) string) (string, error)`, `func backupPath(settingsPath string) string`
+  - `type settingsFile struct{ path string; data []byte; exists bool; perm os.FileMode }`; `func readSettingsFile(path string) (settingsFile, error)` (`openRegularFile`; a missing file is an empty snapshot); `func (s settingsFile) unchanged() (bool, error)`
+  - `func userSettingsPath(getenv func(string) string) (string, error)` — `$HOME/.claude/settings.json`; a symlink there is refused with `errSettingsSymlink` (dwarpal never writes through a link)
+  - `func settingsBackupPath(cfgPath string) string` (`claude-settings.backup`) and `func settingsCreatedPath(cfgPath string) string` (`claude-settings.created`), both in the directory of the config file — the per-user config dir (0700) after `init`
+  - `func writeFileOnce(path string, data []byte, perm os.FileMode) error` — `stageFile` then `os.Link`; an existing file is kept, never overwritten
+  - `func recordOriginal(snap settingsFile, cfgPath string) error` — only when neither record exists: the backup (0600) when settings.json existed, else the empty `created` marker (0600)
+  - `func commitSettings(snap settingsFile, next []byte, cfgPath string) error` — re-check snapshot → `recordOriginal` → `writeFileAtomic`
+  - `func readOriginal(cfgPath string) ([]byte, string, error)` — the backup's bytes (non-nil, possibly empty) or nil for the `created` marker; `errNoBackup` when neither exists
   - `func (g *globals) helperCommand() (string, error)` (absolute executable + absolute config path)
-  - `errSettingsChanged`, `errNoBackup`
+  - `errSettingsChanged`, `errNoBackup`, `errNoHome`, `errSettingsSymlink`
+  - `client undo` restores the backup (or removes the file setup created), then removes that record. Every file error goes through `fileError` (`settings.json`, `.claude dir`, `claude-settings.backup`, `claude-settings.created`).
 
 - [ ] **Step 1: Write the failing confirm tests**
 
@@ -2647,8 +3161,20 @@ func initedHome(t *testing.T) (map[string]string, config.UserDirs) {
 	return env, dirs
 }
 
+func soloConfigPath(dirs config.UserDirs) string {
+	return filepath.Join(dirs.Config, config.ConfigFileName)
+}
+
+func notExist(t *testing.T, path, what string) {
+	t.Helper()
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("%s exists (err %v)", what, err)
+	}
+}
+
 func TestClientSetupWritesSettingsAndIsIdempotent(t *testing.T) {
-	env, _ := initedHome(t)
+	env, dirs := initedHome(t)
+	cfgPath := soloConfigPath(dirs)
 	r := runCLI(t, env, "client", "setup", "--yes")
 	if r.err != nil {
 		t.Fatalf("setup: %v\n%s", r.err, r.stderr)
@@ -2665,9 +3191,10 @@ func TestClientSetupWritesSettingsAndIsIdempotent(t *testing.T) {
 	if _, ok := envBlock["OTEL_EXPORTER_OTLP_HEADERS"]; ok {
 		t.Fatal("token header written into settings")
 	}
-	if info, err := os.Stat(backupPath(path)); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("backup: %v", err)
+	if mode(t, settingsCreatedPath(cfgPath)) != 0o600 {
+		t.Fatal("created marker is not 0600")
 	}
+	notExist(t, settingsBackupPath(cfgPath), "backup of a file that did not exist")
 	before, _ := os.ReadFile(path)
 	r = runCLI(t, env, "client", "setup", "--yes")
 	after, _ := os.ReadFile(path)
@@ -2722,7 +3249,8 @@ func TestClientSetupKeepsUnknownKeysAndMasksSecrets(t *testing.T) {
 }
 
 func TestClientSetupRefusesInvalidJSON(t *testing.T) {
-	env, _ := initedHome(t)
+	env, dirs := initedHome(t)
+	cfgPath := soloConfigPath(dirs)
 	path := settingsPathIn(env)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -2736,15 +3264,16 @@ func TestClientSetupRefusesInvalidJSON(t *testing.T) {
 	if got, _ := os.ReadFile(path); string(got) != broken {
 		t.Fatal("changed an invalid file")
 	}
-	if _, err := os.Stat(backupPath(path)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatal("wrote a backup while refusing")
-	}
+	notExist(t, settingsBackupPath(cfgPath), "backup written while refusing")
+	notExist(t, settingsCreatedPath(cfgPath), "created marker written while refusing")
 }
 
-func TestClientSetupFollowsSymlinkedSettings(t *testing.T) {
-	env, _ := initedHome(t)
+func TestClientSetupRefusesSymlinkedSettings(t *testing.T) {
+	env, dirs := initedHome(t)
+	cfgPath := soloConfigPath(dirs)
 	real := filepath.Join(t.TempDir(), "dotfiles-settings.json")
-	writeTestFile(t, real, `{"model":"opus"}`)
+	const original = `{"model":"opus"}`
+	writeTestFile(t, real, original)
 	link := settingsPathIn(env)
 	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
 		t.Fatal(err)
@@ -2752,35 +3281,37 @@ func TestClientSetupFollowsSymlinkedSettings(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
-	if r := runCLI(t, env, "client", "setup", "--yes"); r.err != nil {
-		t.Fatal(r.err)
+	r := runCLI(t, env, "client", "setup", "--yes")
+	if !errors.Is(r.err, errSettingsSymlink) || strings.Contains(r.err.Error(), real) {
+		t.Fatalf("err = %v, want errSettingsSymlink without the path", r.err)
 	}
-	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
-		t.Fatal("replaced the symlink with a file")
+	if got, _ := os.ReadFile(real); string(got) != original {
+		t.Fatal("wrote through the symlink")
 	}
-	if _, ok := readJSON(t, real)["otelHeadersHelper"]; !ok {
-		t.Fatal("did not update the symlink target")
-	}
+	notExist(t, settingsCreatedPath(cfgPath), "created marker")
 }
 
 func TestCommitSettingsAbortsWhenFileChanged(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings.json")
+	dir := t.TempDir()
+	path, cfgPath := filepath.Join(dir, "settings.json"), filepath.Join(dir, "dwarpal.yaml")
 	writeTestFile(t, path, `{"a":1}`)
 	snap, err := readSettingsFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeTestFile(t, path, `{"a":2}`)
-	if err := commitSettings(snap, []byte(`{"b":1}`)); !errors.Is(err, errSettingsChanged) {
+	if err := commitSettings(snap, []byte(`{"b":1}`), cfgPath); !errors.Is(err, errSettingsChanged) {
 		t.Fatalf("err = %v, want errSettingsChanged", err)
 	}
 	if got, _ := os.ReadFile(path); string(got) != `{"a":2}` {
 		t.Fatal("overwrote a file that changed")
 	}
+	notExist(t, settingsBackupPath(cfgPath), "backup")
 }
 
 func TestClientUndoRestoresBackup(t *testing.T) {
-	env, _ := initedHome(t)
+	env, dirs := initedHome(t)
+	cfgPath := soloConfigPath(dirs)
 	path := settingsPathIn(env)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -2794,28 +3325,101 @@ func TestClientUndoRestoresBackup(t *testing.T) {
 	if got, _ := os.ReadFile(path); string(got) != original {
 		t.Fatalf("undo restored %q", got)
 	}
-	if _, err := os.Stat(backupPath(path)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatal("backup left behind")
-	}
+	notExist(t, settingsBackupPath(cfgPath), "backup after undo")
 	if r := runCLI(t, env, "client", "undo", "--yes"); !errors.Is(r.err, errNoBackup) {
 		t.Fatalf("second undo: %v, want errNoBackup", r.err)
 	}
 }
 
+// A second setup (after the user edited the file) must not replace the original backup.
+func TestClientSetupKeepsFirstBackup(t *testing.T) {
+	env, dirs := initedHome(t)
+	cfgPath := soloConfigPath(dirs)
+	path := settingsPathIn(env)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const original = `{"model":"opus"}`
+	writeTestFile(t, path, original)
+	runCLI(t, env, "client", "setup", "--yes")
+	writeTestFile(t, path, `{"model":"sonnet"}`)
+	if r := runCLI(t, env, "client", "setup", "--yes"); r.err != nil {
+		t.Fatal(r.err)
+	}
+	if got, _ := os.ReadFile(settingsBackupPath(cfgPath)); string(got) != original {
+		t.Fatalf("backup = %q, want the first original", got)
+	}
+	if r := runCLI(t, env, "client", "undo", "--yes"); r.err != nil {
+		t.Fatal(r.err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != original {
+		t.Fatalf("undo restored %q", got)
+	}
+}
+
+// An existing empty file is backed up as empty and restored as an empty file, not removed.
+func TestClientUndoRestoresEmptyFile(t *testing.T) {
+	env, dirs := initedHome(t)
+	cfgPath := soloConfigPath(dirs)
+	path := settingsPathIn(env)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, path, "")
+	runCLI(t, env, "client", "setup", "--yes")
+	notExist(t, settingsCreatedPath(cfgPath), "created marker for an existing file")
+	if r := runCLI(t, env, "client", "undo", "--yes"); r.err != nil {
+		t.Fatal(r.err)
+	}
+	if got, err := os.ReadFile(path); err != nil || len(got) != 0 {
+		t.Fatalf("undo: %q, %v; want the empty file back", got, err)
+	}
+}
+
 func TestClientUndoRemovesFileSetupCreated(t *testing.T) {
-	env, _ := initedHome(t)
+	env, dirs := initedHome(t)
+	cfgPath := soloConfigPath(dirs)
 	runCLI(t, env, "client", "setup", "--yes")
 	if r := runCLI(t, env, "client", "undo", "--yes"); r.err != nil {
 		t.Fatal(r.err)
 	}
-	if _, err := os.Stat(settingsPathIn(env)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatal("undo kept a settings file that did not exist before setup")
+	notExist(t, settingsPathIn(env), "settings file that did not exist before setup")
+	notExist(t, settingsCreatedPath(cfgPath), "created marker after undo")
+}
+
+func TestClientFileErrorsNameNoPath(t *testing.T) {
+	env, dirs := initedHome(t)
+	cfgPath := soloConfigPath(dirs)
+	path := settingsPathIn(env)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, path, `{}`)
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	r := runCLI(t, env, "client", "setup", "--yes")
+	if r.err == nil || strings.Contains(r.err.Error(), env["HOME"]) {
+		t.Fatalf("setup on an unreadable file: %v", r.err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runCLI(t, env, "client", "setup", "--yes")
+	if err := os.Chmod(settingsBackupPath(cfgPath), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	r = runCLI(t, env, "client", "undo", "--yes")
+	if r.err == nil || strings.Contains(r.err.Error(), env["HOME"]) {
+		t.Fatalf("undo with an unreadable backup: %v", r.err)
 	}
 }
 
 func TestClientTokenPrintsHeaders(t *testing.T) {
 	env, dirs := initedHome(t)
-	token, err := readTokenFile(filepath.Join(dirs.Config, config.TokenFileName))
+	cfgPath := soloConfigPath(dirs)
+	tokenPath := tokenFilePath(cfgPath)
+	token, err := readTokenFile(tokenPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2823,7 +3427,7 @@ func TestClientTokenPrintsHeaders(t *testing.T) {
 	if r.err != nil || r.stdout != `{"Authorization":"Bearer `+token+`"}`+"\n" {
 		t.Fatalf("client token: %v, %q", r.err, r.stdout)
 	}
-	if err := os.Chmod(filepath.Join(dirs.Config, config.TokenFileName), 0o644); err != nil {
+	if err := os.Chmod(tokenPath, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	r = runCLI(t, env, "client", "token")
@@ -2847,6 +3451,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -2856,48 +3461,64 @@ var (
 	errSettingsChanged = errors.New("the settings file changed while waiting for confirmation; nothing written, run the command again")
 	errNoBackup        = errors.New("no client setup backup to restore")
 	errNoHome          = errors.New("HOME is not an absolute path")
+	errSettingsSymlink = errors.New("the Claude Code user settings file is a symlink; dwarpal writes only a regular file, so edit it by hand")
 )
+
+// settingsName names the settings file in errors, which never carry its path.
+const settingsName = "settings.json"
 
 // settingsFile is a snapshot of the user's Claude Code settings file.
 type settingsFile struct {
-	path   string // symlinks resolved, so writes land on the real file
+	path   string
 	data   []byte // nil when the file does not exist
 	exists bool
 	perm   os.FileMode
 }
 
-// userSettingsPath is ~/.claude/settings.json with symlinks resolved.
+// userSettingsPath is $HOME/.claude/settings.json. A symlink there is refused: writing through
+// it would change a file outside ~/.claude, and replacing it would break the user's link.
 func userSettingsPath(getenv func(string) string) (string, error) {
 	home := getenv("HOME")
 	if !filepath.IsAbs(home) {
 		return "", errNoHome
 	}
-	path := filepath.Join(home, ".claude", "settings.json")
-	resolved, err := filepath.EvalSymlinks(path)
+	path := filepath.Join(home, ".claude", settingsName)
+	info, err := os.Lstat(path)
 	switch {
-	case err == nil:
-		return resolved, nil
-	case errors.Is(err, fs.ErrNotExist):
+	case err == nil && info.Mode()&fs.ModeSymlink != 0:
+		return "", errSettingsSymlink
+	case err == nil, errors.Is(err, fs.ErrNotExist):
 		return path, nil
 	default:
-		return "", fmt.Errorf("settings path: %w", err)
+		return "", fileError("read", settingsName, err)
 	}
 }
 
-// backupPath is where client setup keeps the file as it was before its last write.
-func backupPath(settingsPath string) string { return settingsPath + ".dwarpal-backup" }
+// settingsBackupPath holds settings.json as it was before the first client setup write. It sits
+// in dwarpal's config directory (0700 after init), not in ~/.claude, at 0600: it can hold secrets.
+func settingsBackupPath(cfgPath string) string {
+	return filepath.Join(filepath.Dir(cfgPath), "claude-settings.backup")
+}
 
+// settingsCreatedPath marks that client setup created settings.json, so undo removes it.
+func settingsCreatedPath(cfgPath string) string {
+	return filepath.Join(filepath.Dir(cfgPath), "claude-settings.created")
+}
+
+// readSettingsFile snapshots path. A missing file is an empty snapshot; anything but a regular
+// file is refused (openRegularFile).
 func readSettingsFile(path string) (settingsFile, error) {
-	data, err := os.ReadFile(path) //nolint:gosec // G304: the user's own settings file
+	f, info, err := openRegularFile(path, settingsName)
 	if errors.Is(err, fs.ErrNotExist) {
 		return settingsFile{path: path, perm: 0o600}, nil
 	}
 	if err != nil {
-		return settingsFile{}, fmt.Errorf("read settings: %w", err)
+		return settingsFile{}, err
 	}
-	info, err := os.Stat(path)
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(f)
 	if err != nil {
-		return settingsFile{}, fmt.Errorf("read settings: %w", err)
+		return settingsFile{}, fileError("read", settingsName, err)
 	}
 	return settingsFile{path: path, data: data, exists: true, perm: info.Mode().Perm()}, nil
 }
@@ -2911,9 +3532,42 @@ func (s settingsFile) unchanged() (bool, error) {
 	return now.exists == s.exists && bytes.Equal(now.data, s.data), nil
 }
 
-// commitSettings re-checks the snapshot, writes a 0600 backup of it (empty when there was no
-// file), then writes next atomically with the file's existing mode.
-func commitSettings(snap settingsFile, next []byte) error {
+// writeFileOnce creates path with data (perm) unless something is already there. The hard link
+// from a synced temp file is atomic and fails on an existing name, so an existing file is never
+// overwritten or left half-written.
+func writeFileOnce(path string, data []byte, perm os.FileMode) error {
+	pending, err := stageFile(path, data, perm)
+	if err != nil {
+		return err
+	}
+	defer pending.discard()
+	if err := os.Link(pending.tmp, path); err != nil && !errors.Is(err, fs.ErrExist) {
+		return fileError("write", filepath.Base(path), err)
+	}
+	return nil
+}
+
+// recordOriginal keeps what undo needs, once: the original bytes when settings.json existed, else
+// a marker that setup created it. A later setup keeps the first record.
+func recordOriginal(snap settingsFile, cfgPath string) error {
+	for _, record := range []string{settingsBackupPath(cfgPath), settingsCreatedPath(cfgPath)} {
+		_, err := os.Lstat(record)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return fileError("read", filepath.Base(record), err)
+		}
+	}
+	if snap.exists {
+		return writeFileOnce(settingsBackupPath(cfgPath), snap.data, 0o600)
+	}
+	return writeFileOnce(settingsCreatedPath(cfgPath), nil, 0o600)
+}
+
+// commitSettings re-checks the snapshot, records the original, then writes next atomically with
+// the file's existing mode.
+func commitSettings(snap settingsFile, next []byte, cfgPath string) error {
 	same, err := snap.unchanged()
 	if err != nil {
 		return err
@@ -2922,17 +3576,42 @@ func commitSettings(snap settingsFile, next []byte) error {
 		return errSettingsChanged
 	}
 	if err := os.MkdirAll(filepath.Dir(snap.path), 0o700); err != nil {
-		return fmt.Errorf("write settings: %w", err)
+		return fileError("write", ".claude dir", err)
 	}
-	if err := writeFileAtomic(backupPath(snap.path), snap.data, 0o600); err != nil {
-		return fmt.Errorf("write settings backup: %w", err)
+	if err := recordOriginal(snap, cfgPath); err != nil {
+		return err
 	}
-	if err := writeFileAtomic(snap.path, next, snap.perm); err != nil {
-		return fmt.Errorf("write settings: %w", err)
+	return writeFileAtomic(snap.path, next, snap.perm)
+}
+
+// readOriginal returns what undo restores and the record to remove afterwards: the backup's bytes
+// (non-nil, possibly empty), or nil when setup created the file.
+func readOriginal(cfgPath string) ([]byte, string, error) {
+	backup := settingsBackupPath(cfgPath)
+	f, _, err := openRegularFile(backup, filepath.Base(backup))
+	if err == nil {
+		defer func() { _ = f.Close() }()
+		data, readErr := io.ReadAll(f)
+		if readErr != nil {
+			return nil, "", fileError("read", filepath.Base(backup), readErr)
+		}
+		return data, backup, nil
 	}
-	return nil
+	if !errors.Is(err, fs.ErrNotExist) {
+		return nil, "", err
+	}
+	created := settingsCreatedPath(cfgPath)
+	if _, err := os.Lstat(created); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, "", errNoBackup
+		}
+		return nil, "", fileError("read", filepath.Base(created), err)
+	}
+	return nil, created, nil
 }
 ```
+
+`io.ReadAll` returns a non-nil slice, so an empty original file restores as an empty file (`TestClientUndoRestoresEmptyFile`).
 
 - [ ] **Step 6: Implement `client.go`**
 
@@ -2962,14 +3641,15 @@ func newClientCmd(g *globals) *cobra.Command {
 	setup := &cobra.Command{
 		Use:   "setup",
 		Short: "Add the telemetry env and otelHeadersHelper to ~/.claude/settings.json",
-		Long: "Shows a diff and asks before writing. Touches only env and otelHeadersHelper. Writes a 0600 " +
-			"backup first, then the new file atomically. Without a terminal, --yes is required.",
+		Long: "Shows a diff and asks before writing. Touches only env and otelHeadersHelper. The first write " +
+			"keeps the original as a 0600 copy in dwarpal's config directory (later writes keep that first copy); " +
+			"the new file is written atomically. Refuses a symlinked settings file. Without a terminal, --yes is required.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return g.runClientSetup(cmd.InOrStdin(), setupOpts) },
 	}
 	undo := &cobra.Command{
 		Use:   "undo",
-		Short: "Restore ~/.claude/settings.json from the client setup backup",
+		Short: "Restore ~/.claude/settings.json as it was before client setup, then drop the backup",
 		Args:  cobra.NoArgs,
 		RunE:  func(cmd *cobra.Command, _ []string) error { return g.runClientUndo(cmd.InOrStdin(), undoOpts) },
 	}
@@ -3005,7 +3685,11 @@ func (g *globals) helperCommand() (string, error) {
 }
 
 func (g *globals) runClientSetup(stdin io.Reader, opts writeOptions) error {
-	cfg, err := g.loadConfig()
+	cfgPath, err := g.configFile()
+	if err != nil {
+		return err
+	}
+	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return err
 	}
@@ -3046,32 +3730,29 @@ func (g *globals) runClientSetup(stdin io.Reader, opts writeOptions) error {
 	if err := confirm(stdin, g.stderr, opts.yes, "Write "+path+"?"); err != nil {
 		return err
 	}
-	if err := commitSettings(snap, plan.New); err != nil {
+	if err := commitSettings(snap, plan.New, cfgPath); err != nil {
 		return fmt.Errorf("client setup: %w", err)
 	}
-	fmt.Fprintf(g.stdout, "wrote %s (backup: %s)\nStart a new Claude Code session to pick it up.\n", path, backupPath(path))
+	fmt.Fprintf(g.stdout, "wrote %s\nStart a new Claude Code session to pick it up. dwarpal client undo restores the original.\n", path)
 	return nil
 }
 
 func (g *globals) runClientUndo(stdin io.Reader, opts writeOptions) error {
+	cfgPath, err := g.configFile()
+	if err != nil {
+		return err
+	}
 	path, err := userSettingsPath(g.getenv)
 	if err != nil {
 		return fmt.Errorf("client undo: %w", err)
 	}
-	backup, err := os.ReadFile(backupPath(path)) //nolint:gosec // G304: our own backup beside the settings file
-	if errors.Is(err, fs.ErrNotExist) {
-		return errNoBackup
-	}
+	restored, record, err := readOriginal(cfgPath)
 	if err != nil {
 		return fmt.Errorf("client undo: %w", err)
 	}
 	snap, err := readSettingsFile(path)
 	if err != nil {
 		return fmt.Errorf("client undo: %w", err)
-	}
-	restored := backup
-	if len(backup) == 0 {
-		restored = nil // setup created the file, so undo removes it
 	}
 	diff, err := clientsetup.MaskedDiff(snap.data, restored)
 	if err != nil {
@@ -3091,16 +3772,15 @@ func (g *globals) runClientUndo(stdin io.Reader, opts writeOptions) error {
 	if !same {
 		return errSettingsChanged
 	}
-	if restored == nil {
-		err = os.Remove(path)
-	} else {
-		err = writeFileAtomic(path, restored, snap.perm)
-	}
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if restored == nil { // setup created the file, so undo removes it
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("client undo: %w", fileError("remove", settingsName, err))
+		}
+	} else if err := writeFileAtomic(path, restored, snap.perm); err != nil {
 		return fmt.Errorf("client undo: %w", err)
 	}
-	if err := os.Remove(backupPath(path)); err != nil {
-		return fmt.Errorf("client undo: remove backup: %w", err)
+	if err := os.Remove(record); err != nil {
+		return fmt.Errorf("client undo: %w", fileError("remove", filepath.Base(record), err))
 	}
 	fmt.Fprintf(g.stdout, "restored %s\n", path)
 	return nil
@@ -3128,7 +3808,7 @@ func (g *globals) runClientToken() error {
 }
 ```
 
-Add `errors` and `io/fs` to the imports. Register `newClientCmd(g)` in `root.go`.
+Add `errors`, `io/fs` and `github.com/PramodTKodag/dwarpal/internal/config` to the imports. Register `newClientCmd(g)` in `root.go`.
 
 - [ ] **Step 7: Run to verify they pass**
 
@@ -3151,14 +3831,158 @@ git commit -m "feat(cmd): add client setup, undo and token"
 **Blocked until OP-2.**
 
 **Files:**
+- Modify: `internal/store/store.go` (add `OpenReadOnly`), test in `internal/store/store_test.go`
 - Create: `cmd/dwarpal/doctor.go`, `cmd/dwarpal/doctor_test.go`
-- Modify: `cmd/dwarpal/root.go:44`, shared-contracts command table
+- Modify: `cmd/dwarpal/root.go:43`, shared-contracts command table
 
 **Interfaces:**
-- Consumes: `newHealthTarget(cfg config.Config) (healthTarget, error)`, `(healthTarget).probe(ctx) error`, `healthTimeout` (healthcheck.go); `readTokenFile`, `tokenFilePath` (Task 6); `userSettingsPath`, `readSettingsFile`, `(g *globals) helperCommand()` (Task 9); `clientsetup.NewPlan`, `clientsetup.HelperKey` (Task 8); `store.Open`, `(*store.Store).IngestTokenHash`, `(*store.Store).CallsSince`, `toolcall.Call.HumanApproved()`.
-- Produces: `errDoctorFailed`; `type callSummary struct{ count, approved int; last time.Time }`; `func summarizeCalls(ctx context.Context, st *store.Store) (callSummary, error)`. Exit 0 with warnings, exit 1 on any failed check.
+- Consumes: `newHealthTarget(cfg config.Config) (healthTarget, error)`, `(healthTarget).probe(ctx) error`, `healthTimeout` (healthcheck.go); `readTokenFile`, `tokenFilePath` (Task 6); `userSettingsPath`, `readSettingsFile`, `(g *globals) helperCommand()` (Task 9); `clientsetup.NewPlan`, `clientsetup.HelperKey` (Task 8); `(*store.Store).IngestTokenHash`, `(*store.Store).CallsSince`, `toolcall.Call.HumanApproved()`.
+- Produces:
+  - `func store.OpenReadOnly(ctx context.Context, dataDir string) (*store.Store, error)` — no mkdir, no file creation by dwarpal, no migrations; same private-dir/file/sidecar checks as `Open`; DSN `mode=ro` + `_pragma=query_only(1)`, pinged once. A missing data dir or database returns an error matching `fs.ErrNotExist`. (SQLite itself may add its 0600 `-shm` sidecar to read a WAL database.)
+  - `errDoctorFailed`; `type callSummary struct{ count, approved int; last time.Time }`; `func summarizeCalls(ctx context.Context, st *store.Store) (callSummary, error)`. Exit 0 with warnings, exit 1 on any failed check.
+  - Doctor is read-only: it opens the store with `OpenReadOnly` and writes no file. The token line says what it checks: the token file matches the hash stored in `state.db` (a local check; the `/healthz` probe carries no token, so it proves nothing about auth).
 
-- [ ] **Step 1: Write the failing tests**
+- [ ] **Step 1: Write the failing store test**
+
+Append to `internal/store/store_test.go` (add `"io/fs"` to its imports):
+
+```go
+func TestOpenReadOnlyReadsAndRefusesWrites(t *testing.T) {
+	ctx := context.Background()
+	st, dir := openTestStore(t)
+	want := [32]byte{1, 2, 3}
+	if err := st.CreateIngestTokenHash(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := OpenReadOnly(ctx, dir)
+	if err != nil {
+		t.Fatalf("OpenReadOnly: %v", err)
+	}
+	t.Cleanup(func() { _ = ro.Close() })
+	if got, err := ro.IngestTokenHash(ctx); err != nil || got != want {
+		t.Fatalf("IngestTokenHash = %x, %v", got, err)
+	}
+	if _, err := ro.state.ExecContext(ctx, "CREATE TABLE doctor_probe(a)"); err == nil {
+		t.Fatal("read-only store accepted a write")
+	}
+}
+
+func TestOpenReadOnlyNeedsAnExistingStore(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "data")
+	if _, err := OpenReadOnly(ctx, dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing dir: err = %v, want fs.ErrNotExist", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("OpenReadOnly created the data dir")
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenReadOnly(ctx, dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing databases: err = %v, want fs.ErrNotExist", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, eventsFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("OpenReadOnly created events.db")
+	}
+}
+```
+
+- [ ] **Step 2: Run to verify it fails**
+
+Run: `make test PKG=./internal/store`
+Expected: FAIL (`undefined: OpenReadOnly`).
+
+- [ ] **Step 3: Implement `OpenReadOnly`**
+
+In `internal/store/store.go`, split the URI building out of `dsn` so both DSNs share the path escaping, and add:
+
+```go
+// OpenReadOnly opens an existing store for reading only. Unlike Open it creates no directory or
+// database and runs no migrations; the same private-mode checks apply. Writes fail (mode=ro,
+// query_only). A missing data dir or database returns an error matching fs.ErrNotExist.
+func OpenReadOnly(ctx context.Context, dataDir string) (*Store, error) {
+	dataDir, err := filepath.Abs(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("open store read-only: resolve data dir: %w", err)
+	}
+	if err := checkPrivateDir(dataDir); err != nil {
+		return nil, fmt.Errorf("open store read-only: %w", err)
+	}
+	events, err := openReadOnlyDB(ctx, filepath.Join(dataDir, eventsFile))
+	if err != nil {
+		return nil, fmt.Errorf("open store read-only: %w", err)
+	}
+	state, err := openReadOnlyDB(ctx, filepath.Join(dataDir, stateFile))
+	if err != nil {
+		_ = events.Close()
+		return nil, fmt.Errorf("open store read-only: %w", err)
+	}
+	return &Store{events: events, state: state}, nil
+}
+
+func openReadOnlyDB(ctx context.Context, path string) (*sql.DB, error) {
+	if err := checkPrivateFile(path); err != nil {
+		return nil, err
+	}
+	if err := checkSidecars(path); err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", readOnlyDSN(path))
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", filepath.Base(path), err)
+	}
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open %s: %w", filepath.Base(path), mapErr(err))
+	}
+	return db, nil
+}
+
+// dsn builds the read-write SQLite URI for an absolute path.
+func dsn(path string) string {
+	q := url.Values{}
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "journal_mode(WAL)")
+	q.Add("_pragma", "foreign_keys(1)")
+	q.Set("_txlock", "immediate")
+	return fileURI(path, q)
+}
+
+// readOnlyDSN builds a URI that SQLite opens read-only; query_only also refuses writes on the
+// connection. It sets no journal mode, since that is a write.
+func readOnlyDSN(path string) string {
+	q := url.Values{}
+	q.Set("mode", "ro")
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "query_only(1)")
+	return fileURI(path, q)
+}
+
+// fileURI escapes the path so that '?', '#' and '%' in the data dir cannot change which file
+// SQLite opens.
+func fileURI(path string, q url.Values) string {
+	slashed := filepath.ToSlash(path)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed // Windows drive path: file:///C:/...
+	}
+	return (&url.URL{Scheme: "file", Path: slashed, RawQuery: q.Encode()}).String()
+}
+```
+
+(The old `dsn` body is replaced by the `dsn` + `fileURI` pair above; its existing tests keep passing.)
+
+- [ ] **Step 4: Run to verify it passes, then commit**
+
+Run: `make test PKG=./internal/store`
+Expected: PASS.
+
+```bash
+git add internal/store
+git commit -m "feat(store): add OpenReadOnly for read-only checks"
+```
+
+- [ ] **Step 5: Write the failing tests**
 
 `cmd/dwarpal/doctor_test.go`:
 
@@ -3169,8 +3993,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -3258,6 +4084,20 @@ func TestDoctorFailsWithoutClientSettings(t *testing.T) {
 	}
 }
 
+// Doctor is read-only: a missing data_dir is reported, not created.
+func TestDoctorDoesNotCreateTheDataDir(t *testing.T) {
+	env, dirs := initedHome(t)
+	missing := filepath.Join(t.TempDir(), "no-data")
+	writeTestFile(t, filepath.Join(dirs.Config, config.ConfigFileName), "listen: 127.0.0.1:1\ndata_dir: "+missing+"\n")
+	r := runCLI(t, env, "doctor")
+	if !errors.Is(r.err, errDoctorFailed) || !strings.Contains(r.stdout, "FAIL data") {
+		t.Fatalf("doctor: %v\n%s", r.err, r.stdout)
+	}
+	if _, err := os.Stat(missing); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("doctor created data_dir")
+	}
+}
+
 func TestDoctorFailsOnTokenMismatch(t *testing.T) {
 	env, dirs := doctorSetup(t, true)
 	if err := writeFileAtomic(filepath.Join(dirs.Config, config.TokenFileName), []byte(fileToken+"\n"), 0o600); err != nil {
@@ -3270,12 +4110,12 @@ func TestDoctorFailsOnTokenMismatch(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run to verify they fail**
+- [ ] **Step 6: Run to verify they fail**
 
 Run: `make test PKG=./cmd/dwarpal`
 Expected: FAIL (`unknown command "doctor"`).
 
-- [ ] **Step 3: Implement**
+- [ ] **Step 7: Implement**
 
 `cmd/dwarpal/doctor.go`:
 
@@ -3287,7 +4127,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
-	"os"
+	"io/fs"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -3332,9 +4172,7 @@ func (g *globals) runDoctor(ctx context.Context) error {
 	rep := &doctorReport{g: g}
 	g.checkServer(ctx, cfg, rep)
 	g.checkClient(cfg, rep)
-	if _, err := os.Stat(cfg.DataDir); err != nil {
-		rep.fail("data", "data_dir does not exist; run dwarpal init")
-	} else if err := g.checkStore(ctx, cfg, rep); err != nil {
+	if err := g.checkStore(ctx, cfg, rep); err != nil {
 		return err
 	}
 	if rep.failed {
@@ -3366,7 +4204,7 @@ func (g *globals) checkClient(cfg config.Config, rep *doctorReport) {
 	}
 	path, err := userSettingsPath(g.getenv)
 	if err != nil {
-		rep.fail("client", "HOME is not set")
+		rep.fail("client", err.Error()) // errNoHome, errSettingsSymlink or a path-free fileError
 		return
 	}
 	snap, err := readSettingsFile(path)
@@ -3391,7 +4229,11 @@ func (g *globals) checkClient(cfg config.Config, rep *doctorReport) {
 }
 
 func (g *globals) checkStore(ctx context.Context, cfg config.Config, rep *doctorReport) (err error) {
-	st, err := store.Open(ctx, cfg.DataDir)
+	st, err := store.OpenReadOnly(ctx, cfg.DataDir) // doctor never creates or migrates anything
+	if errors.Is(err, fs.ErrNotExist) {
+		rep.fail("data", "data_dir or its databases do not exist; run dwarpal init")
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("doctor: %w", err)
 	}
@@ -3430,10 +4272,11 @@ func (g *globals) checkToken(ctx context.Context, st *store.Store, rep *doctorRe
 	want, err := st.IngestTokenHash(ctx)
 	presented := ingest.HashToken(token)
 	if err != nil || subtle.ConstantTimeCompare(presented[:], want[:]) != 1 {
-		rep.fail("token", "the server does not accept the token file; run dwarpal token rotate")
+		rep.fail("token", "token file does not match the stored hash; run dwarpal token rotate")
 		return
 	}
-	rep.ok("token", "the server accepts the token file")
+	// A local comparison: the /healthz probe in checkServer carries no token.
+	rep.ok("token", "token file matches the stored hash (local check; the server probe is unauthenticated)")
 }
 
 // tokenFileProblem names the problem without quoting the file.
@@ -3443,7 +4286,7 @@ func tokenFileProblem(err error) string {
 		return "readable by others"
 	case errors.Is(err, errTokenFileInvalid):
 		return "not a dwp_ token"
-	case errors.Is(err, os.ErrNotExist):
+	case errors.Is(err, fs.ErrNotExist):
 		return "missing"
 	default:
 		return "unreadable"
@@ -3476,12 +4319,12 @@ func summarizeCalls(ctx context.Context, st *store.Store) (callSummary, error) {
 
 The "ok   events" format in the test expects `ok   events: 1 tool calls stored, last at `; `rep.ok` prints `ok   <name>: <detail>`, which matches. Register `newDoctorCmd(g)` in `root.go`.
 
-- [ ] **Step 4: Run to verify they pass**
+- [ ] **Step 8: Run to verify they pass**
 
 Run: `make test PKG=./cmd/dwarpal`
 Expected: PASS.
 
-- [ ] **Step 5: Docs and commit**
+- [ ] **Step 9: Docs and commit**
 
 Add `| \`doctor\` | — |` to the shared-contracts command table.
 
@@ -3499,7 +4342,7 @@ git commit -m "feat(cmd): add doctor to check a solo setup"
 **Files:**
 - Create: `internal/service/service.go`, `internal/service/service_test.go`, goldens `internal/service/testdata/launchagent.plist`, `internal/service/testdata/dwarpal.service`
 - Create: `cmd/dwarpal/service.go`, `cmd/dwarpal/service_test.go`
-- Modify: `cmd/dwarpal/root.go:44`, `AGENTS.md` (shell list: add `service`), shared-contracts command table
+- Modify: `cmd/dwarpal/root.go:43`, `AGENTS.md` (shell list: add `service`), shared-contracts command table
 
 **Interfaces:**
 - Consumes: `(g *globals) configFile()`, `loadConfig()`.
@@ -3509,8 +4352,9 @@ git commit -m "feat(cmd): add doctor to check a solo setup"
   - `type service.Unit struct{ Path string; Content []byte; EnableCommand, DisableCommand string; enabledLink string }`
   - `func service.New(s service.Spec) (service.Unit, error)` (pure text building)
   - `func service.Install(u service.Unit) (changed bool, err error)` (writes 0644; no-op when identical)
-  - `func service.Uninstall(u service.Unit) error`
+  - `func service.Uninstall(u service.Unit) error` — systemd: refused while the unit is enabled. macOS: launchd state cannot be read without running `launchctl`, which this package never does, so `service install` prints the `launchctl bootout gui/<uid>/<label>` command to run before uninstalling, and `uninstall` prints it again; bootout by label also works after the plist is gone.
   - `var service.ErrUnsupportedOS, service.ErrStillEnabled, service.ErrNotInstalled`
+  - `systemdQuote` double-quotes a word and escapes `\`, `"`, `%`, `$` and every control byte (`\xHH`, so a newline cannot start a new unit line). `unitFileError` drops the path from file errors, the same pattern as `jobs.exportError`; no error from this package carries a path.
 
 - [ ] **Step 1: Write the failing package tests**
 
@@ -3588,6 +4432,48 @@ func TestNewSystemdUnit(t *testing.T) {
 	s.XDGConfigHome = "/xdg"
 	if u, _ := New(s); u.Path != "/xdg/systemd/user/dwarpal.service" {
 		t.Errorf("XDG path = %s", u.Path)
+	}
+}
+
+func TestSystemdQuoteEscapes(t *testing.T) {
+	got := systemdQuote("/home/a/x\ny\"z w%$v\\")
+	if want := `"/home/a/x\x0ay\"z w%%$$v\\"`; got != want {
+		t.Fatalf("systemdQuote = %s, want %s", got, want)
+	}
+	s := spec("linux", "/home/a")
+	s.ConfigPath = "/home/a/x\nExecStartPre=/bin/sh -c evil"
+	u, err := New(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(u.Content)) {
+		if strings.HasPrefix(line, "ExecStartPre") {
+			t.Fatalf("a newline in the path started a unit line:\n%s", u.Content)
+		}
+	}
+}
+
+func TestFileErrorsNameNoPath(t *testing.T) {
+	home := t.TempDir()
+	u, err := New(spec("linux", home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(home, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(home, 0o700) })
+	if _, err := Install(u); err == nil || strings.Contains(err.Error(), home) {
+		t.Fatalf("Install into a read-only home: %v", err)
+	}
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(u.Path, "x"), 0o700); err != nil { // a non-empty dir cannot be removed
+		t.Fatal(err)
+	}
+	if err := Uninstall(u); err == nil || strings.Contains(err.Error(), home) {
+		t.Fatalf("Uninstall of a directory: %v", err)
 	}
 }
 
@@ -3781,13 +4667,41 @@ WantedBy=default.target
 `, systemdQuote(s.Executable), systemdQuote(s.ConfigPath))
 }
 
-// systemdQuote double-quotes a word for ExecStart and escapes specifiers (%) and variables ($).
+// systemdQuote double-quotes a word for ExecStart. It escapes backslash and quote, specifiers (%)
+// and variables ($), and writes every control byte as a C escape (\xHH), which systemd decodes
+// inside quotes; so a newline in a path cannot end the ExecStart line.
 func systemdQuote(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`, `$`, `$$`)
-	return `"` + r.Replace(s) + `"`
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := range len(s) {
+		switch c := s[i]; {
+		case c == '\\' || c == '"':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		case c == '%':
+			b.WriteString("%%")
+		case c == '$':
+			b.WriteString("$$")
+		case c < 0x20 || c == 0x7f:
+			fmt.Fprintf(&b, `\x%02x`, c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// unitFileError drops the path an *fs.PathError carries and keeps its cause, so errors never
+// name a path (same pattern as jobs.exportError).
+func unitFileError(op string, err error) error {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+		err = fmt.Errorf("%s: %w", pathErr.Op, pathErr.Err)
+	}
+	return fmt.Errorf("%s: unit file: %w", op, err)
+}
 
 // Install writes the unit file (0644; it holds no secrets). It reports false when the file
 // already has this content.
@@ -3796,10 +4710,10 @@ func Install(u Unit) (changed bool, err error) {
 		return false, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(u.Path), 0o700); err != nil {
-		return false, fmt.Errorf("service install: %w", err)
+		return false, unitFileError("service install", err)
 	}
 	if err := os.WriteFile(u.Path, u.Content, 0o644); err != nil { //nolint:gosec // G306: a unit file holds no secrets and the service manager reads it
-		return false, fmt.Errorf("service install: %w", err)
+		return false, unitFileError("service install", err)
 	}
 	return true, nil
 }
@@ -3815,7 +4729,7 @@ func Uninstall(u Unit) error {
 	if err := os.Remove(u.Path); errors.Is(err, fs.ErrNotExist) {
 		return ErrNotInstalled
 	} else if err != nil {
-		return fmt.Errorf("service uninstall: %w", err)
+		return unitFileError("service uninstall", err)
 	}
 	return nil
 }
@@ -3862,8 +4776,8 @@ func TestServiceInstallWritesUnitAndPrintsCommand(t *testing.T) {
 	if got, err := os.ReadFile(want.Path); err != nil || string(got) != string(want.Content) {
 		t.Fatalf("unit file: %v", err)
 	}
-	if !strings.Contains(r.stdout, want.EnableCommand) {
-		t.Fatalf("stdout lacks the enable command:\n%s", r.stdout)
+	if !strings.Contains(r.stdout, want.EnableCommand) || !strings.Contains(r.stdout, want.DisableCommand) {
+		t.Fatalf("stdout lacks the enable or the stop command:\n%s", r.stdout)
 	}
 	if r := runCLI(t, env, "service", "install"); r.err != nil || !strings.Contains(r.stdout, "unchanged") {
 		t.Fatalf("second install: %v\n%s", r.err, r.stdout)
@@ -3916,6 +4830,9 @@ func newServiceCmd(g *globals) *cobra.Command {
 		&cobra.Command{
 			Use:   "uninstall",
 			Short: "Remove the unit file and print the command that stops the service",
+			Long:  "Stop the service first with the command service install printed. systemd: uninstall refuses " +
+				"while the unit is enabled. macOS: run launchctl bootout gui/<uid>/" + service.Label +
+				" (it also works after the file is gone; dwarpal cannot see launchd state without running launchctl).",
 			Args:  cobra.NoArgs,
 			RunE:  func(*cobra.Command, []string) error { return g.runServiceUninstall(runtime.GOOS) },
 		},
@@ -3962,7 +4879,9 @@ func (g *globals) runServiceInstall(goos string) error {
 	if !changed {
 		verb = "unchanged"
 	}
-	fmt.Fprintf(g.stdout, "%s %s:\n\n%s\nRun this to start it now and at every login:\n  %s\n", verb, u.Path, u.Content, u.EnableCommand)
+	fmt.Fprintf(g.stdout, "%s %s:\n\n%s\nRun this to start it now and at every login:\n  %s\n"+
+		"To remove it later, first stop it with:\n  %s\nthen run dwarpal service uninstall.\n",
+		verb, u.Path, u.Content, u.EnableCommand, u.DisableCommand)
 	return nil
 }
 
@@ -4105,6 +5024,9 @@ func TestSoloJourney(t *testing.T) {
 	if r.err != nil {
 		t.Fatalf("report: %v\n%s", r.err, r.stdout)
 	}
+	if strings.Contains(r.stdout+r.stderr, "No ingest token was given") {
+		t.Fatal("report did not use the per-user ingest-token file")
+	}
 	if _, err := os.Stat(filepath.Join(exportFolder(t, out), "report.md")); err != nil {
 		t.Fatalf("report.md missing: %v", err)
 	}
@@ -4180,8 +5102,14 @@ dwarpal report --repos ~/code --out ./dwarpal-out
 
 > **Only approved pop-ups teach Dwarpal.** Auto mode and `--dangerously-skip-permissions` produce no approvals, so they teach nothing. `doctor` warns when that is all it has seen.
 
-If port 4318 is busy (another OpenTelemetry collector), change `listen` in `dwarpal.yaml` and run `dwarpal client setup` again; it updates the endpoint. `dwarpal client undo` restores your settings file from the backup.
+If port 4318 is busy (another OpenTelemetry collector), change `listen` in `dwarpal.yaml` and run `dwarpal client setup` again; it updates the endpoint. `dwarpal client undo` puts your settings file back as it was before the first `client setup`.
+
+**After `dwarpal token rotate`**, running Claude Code sessions keep sending the old token, and dwarpal refuses their events, until they re-run the headers helper; restart them to switch now.
+
+**After upgrading** (for example `brew upgrade dwarpal`), the binary path can change. Run `dwarpal client setup` and, if you use it, `dwarpal service install` again; `dwarpal doctor` warns when the settings point at another binary.
 ````
+
+Match the rotate sentence to what Task 1 check (f) recorded (when the helper is re-run).
 
 Rename `### With Docker Compose` to `### Team server with Docker Compose` and keep its body.
 
@@ -4218,7 +5146,7 @@ Expected: gofmt, golangci-lint, `go test`, `go test -race`, the `CGO_ENABLED=0` 
 
 - [ ] **Step 3: Report to the owner**
 
-Open the PR (never merge). List in the PR body: OP-1 (ADR) still to land before merge if not done; the spike verdict; that on Windows every command needs `--config` (or `DWARPAL_CONFIG`) and `init` also needs `--data-dir`; that a binary moved by an upgrade needs `client setup` and `service install` re-run (doctor warns about the helper).
+Open the PR (never merge). List in the PR body: OP-1 (ADR) still to land before merge if not done; the spike verdict; that on Windows every command needs `--config` (or `DWARPAL_CONFIG`) and `init` also needs `--data-dir`; that a binary moved by an upgrade needs `client setup` and `service install` re-run (doctor warns about the helper; the README says so; no upgrade hook is added); that store errors from before this plan still name paths (`internal/store/store.go:126,139,154`), which this plan does not change.
 
 ---
 
@@ -4239,19 +5167,20 @@ Open the PR (never merge). List in the PR body: OP-1 (ADR) still to land before 
 | Decision 10 `service install` prints, never runs | 11 |
 | Decision 11 packages `clientsetup` (core), `service` (shell) | 8, 11, OP-2, OP-3 |
 | `init` (dirs 0700, solo yaml, token hash + file, idempotent, flags, no CA) | 6 |
-| `client setup` (env + helper only, diff, `--yes`, TTY rule, re-read, backup, atomic, order, `--dry-run`, invalid JSON, conflicts) | 5, 8, 9 |
-| `client undo`, `client token` (mode check) | 9 |
-| `doctor` (probe reuse, token, settings, last event, approval warning, stored events only) | 10 |
-| `report` (suggest → replay gate exit 2 → export, `--repos` required, no skip) | 7 |
-| `service install/uninstall` (LaunchAgent, systemd user, no secrets, Windows error) | 11 |
-| Server: default listen, derived `public_url` | 2 |
+| `client setup` (env + helper only, masked byte-exact diff, override warnings from export's list, `--yes`, TTY rule, re-read, first-write-only 0600 backup or `created` marker in the config dir, symlink refused, atomic, order, `--dry-run`, invalid JSON, conflicts) | 5, 8, 9 |
+| `client undo` (restores, then removes the record; empty file stays a file), `client token` (mode check, no-follow non-blocking open) | 6, 9 |
+| `doctor` (read-only via `store.OpenReadOnly`, probe reuse, local token-hash check labeled as such, settings, last event, approval warning, stored events only) | 10 |
+| `report` (suggest → replay gate exit 2 → export, `--repos` required, no skip, per-user token file by default, `--ingest-token-file`) | 7 |
+| `service install/uninstall` (LaunchAgent, systemd user, no secrets, newline-safe `ExecStart` quoting, stop-first guidance, Windows error) | 11 |
+| Upgrades (binary path moves) | 10 (doctor warning), 13 (README note), 14 (owner note) |
+| Server: default listen, derived `public_url` (none for port 0) | 2 |
 | Server: Host check (hostname only, 421), Origin (403), `/healthz` unchanged, no bypass | 4 |
 | Components table | 3, 4, 5, 8, 11 |
 | Paths and permissions (macOS/Linux, `--data-dir`, token outside `data_dir`) | 3, 6 |
 | Windows: no per-user default; clear "pass --config" runtime error, no build tags (owner decision) | 3, 6 |
-| `token rotate` updates an existing `ingest-token` (0600, atomic), never creates one (owner decision) | 6 (Steps 11-15), 10 (doctor points to it) |
+| `token rotate` updates an existing `ingest-token` (stage → hash → rename; each failure branch tested; truthful cached-helper notice), never creates one (owner decision) | 1 (check f), 6 (Steps 11-15), 10 (doctor points to it), 13 |
 | Backup/restore unchanged | none needed (docs untouched) |
-| Errors and privacy (wrapping, no token/settings/values in logs or errors) | 4, 6, 8, 9, 10 |
+| Errors and privacy (wrapping, no token/settings/values/paths in logs or errors: `fileError`, `unitFileError`, no-path tests) | 4, 6, 8, 9, 10, 11 |
 | Downloads verified, `gh attestation verify` in README | 13 |
 | Testing: clientsetup idempotent/order/golden/fuzz | 8 |
 | Testing: ingest 421/403/pass-through | 4 |
@@ -4259,7 +5188,7 @@ Open the PR (never merge). List in the PR body: OP-1 (ADR) still to land before 
 | Testing: end to end | 12 |
 | Testing: docker-e2e and explicit-config paths stay green | 3, 4, 14, OP-4 |
 | Owner actions (ADR, archtest, golangci) | OP-1, OP-2, OP-3 |
-| Checks before the plan commits (1-3) | 1 (3 also by Task 4's e2e-pattern test) |
+| Checks before the plan commits (1-3) | 1 (host-native snapshot binary; verified settings backup and restore; 3 also by Task 4's e2e-pattern test) |
 | Out of scope | not implemented |
 
 ## Self-review
@@ -4269,14 +5198,16 @@ Open the PR (never merge). List in the PR body: OP-1 (ADR) still to land before 
   - `config.ResolveUserDirs(goos string, getenv func(string) string) (config.UserDirs, error)` and `config.ErrNoUserDirs` ("... pass --config or set DWARPAL_CONFIG") — defined Task 3; used Tasks 3 (`configFile`), 6 (`(g *globals) initDataDir`), tests in 3 and 6 with `"windows"`, and in 6, 9, 10, 11, 12 via `soloHome`.
   - `globals.goos` (set to `runtime.GOOS` in `newRootCmd`) and test helper `testGlobals(goos string, env map[string]string) *globals` — Task 3; used by `configFile`, `initDataDir`, and the Windows tests in Tasks 3 and 6.
   - `config.ConfigFileName`, `config.TokenFileName` — Task 3; used 6, 9, 10, 12.
+  - `derivePublicURL` derives nothing for port 0 — Task 2; `writeConfig` (port 0) tests keep an empty `PublicURL`, tests that export call `appendPublicURL`.
   - `config.SoloYAML(dataDir string) ([]byte, error)` — Task 6 only.
   - `(g *globals) configFile() (string, error)` — Task 3; used 6, 9, 10, 11.
-  - `ingest.NewHandler(cfg config.Config, st *store.Store, r *redact.Redactor, logger *slog.Logger)` — Task 4; used in Task 10's test.
-  - `export.EnvVar{Name, Value}`, `export.TelemetryEnv`, `export.ValidIngestToken`, `export.KeyChange{Key, Replaced}`, `export.SetStringKeys(existing []byte, env, top []export.EnvVar) ([]byte, []export.KeyChange, error)` — Task 5; used Tasks 6 (`ValidIngestToken`) and 8.
-  - `writeFileAtomic(path string, data []byte, perm os.FileMode) error`, `readTokenFile(path string) (string, error)`, `tokenFilePath(configPath string) string`, `errTokenFileExposed`, `errTokenFileInvalid` — Task 6; used 9, 10.
-  - `syncTokenFile(path, token string) (updated bool, err error)` — Task 6 Step 13; used only by `issueToken` (`token rotate`). `init --replace-token` stays, with one purpose: recreating a lost token file, which `token rotate` never does; `errTokenMismatch` and doctor's token check point to `token rotate`, `errTokenFileMissing` points to `init --replace-token`.
-  - `runExport(...) (jobs.ExportResult, error)` — changed in Task 7, used only by `export` and `report`.
+  - `ingest.NewHandler(cfg config.Config, st *store.Store, r *redact.Redactor, logger *slog.Logger)` — Task 4; used in Task 10's test. Test helper `teamConfig(publicURL string)` — Task 4 only.
+  - `export.EnvVar{Name, Value}`, `export.TelemetryEnv`, `export.ValidIngestToken`, `export.EnvOTLPHeaders`, `export.KeyChange{Key, Replaced}`, `export.SetStringKeys(existing []byte, env, top []export.EnvVar) ([]byte, []export.KeyChange, error)`, `export.EnvOverrides(settings []byte, extra ...string) ([]string, error)`, `export.MaskEnvSecretsRaw(settings []byte) ([]byte, error)` — Task 5; used Tasks 6 (`ValidIngestToken`) and 8. Unexported `presentKeys(o *object, keys []string) []string` serves both `setTelemetryEnv` and `EnvOverrides` over the one `logsOverrideKeys` list.
+  - `fileError(op, name string, err error) error`, `nonBlockFlag`, `readOpenFlags`, `openRegularFile(path, name string) (*os.File, fs.FileInfo, error)`, `errNotRegularFile`, `errFileChanged`, `pendingFile`, `stageFile(path string, data []byte, perm os.FileMode) (*pendingFile, error)`, `(*pendingFile).commit/discard`, `writeFileAtomic(path string, data []byte, perm os.FileMode) error`, `readTokenFile(path string) (string, error)`, `tokenFilePath(configPath string) string`, `errTokenFileExposed`, `errTokenFileInvalid` — Task 6; used 7 (`tokenFilePath`), 9, 10.
+  - `replaceTokenFile(path, token string, setHash func() error) (updated bool, err error)`, `errTokenFileNotUpdated`, `(g *globals) finishRotate(token string, updated bool, err error) error`, `(g *globals) printToken(token, notice string) error` — Task 6 Steps 11-15; used only by `issueToken` (`token rotate`). `init --replace-token` stays, with one purpose: recreating a lost token file, which `token rotate` never does; `errTokenMismatch` and doctor's token check point to `token rotate`, `errTokenFileMissing` points to `init --replace-token`.
+  - `runExport(...) (jobs.ExportResult, error)`, `runReport(ctx, cfg, opts jobs.ExportOptions, stdout, logger) error` — Task 7; `report --ingest-token-file` defaults to `tokenFilePath(cfgPath)` when that file exists.
   - `clientsetup.NewPlan(Input) (Plan, error)`, `clientsetup.MaskedDiff(old, new []byte) (string, error)`, `clientsetup.HeadersJSON(token string) ([]byte, error)`, `clientsetup.HelperCommand(executable, configPath string) string`, `clientsetup.HelperKey` — Task 8; used 9, 10.
-  - `settingsFile`, `readSettingsFile`, `(settingsFile).unchanged`, `commitSettings(snap settingsFile, next []byte) error`, `userSettingsPath`, `backupPath`, `(g *globals) helperCommand()` — Task 9; used 10.
-  - `service.New(Spec) (Unit, error)`, `service.Install(Unit) (bool, error)`, `service.Uninstall(Unit) error`, `(g *globals) serviceUnitFor(goos string) (service.Unit, error)` — Task 11 only.
-  - Test helpers `soloHome` (Task 6), `initedHome`, `settingsPathIn`, `readJSON` (Task 9), `fileToken` (Task 6) are each defined once in `package main` test files and reused later.
+  - `settingsFile`, `readSettingsFile`, `(settingsFile).unchanged`, `userSettingsPath` (`errSettingsSymlink`, `errNoHome`), `settingsBackupPath(cfgPath)`, `settingsCreatedPath(cfgPath)`, `writeFileOnce`, `recordOriginal(snap, cfgPath)`, `commitSettings(snap settingsFile, next []byte, cfgPath string) error`, `readOriginal(cfgPath) ([]byte, string, error)`, `errSettingsChanged`, `errNoBackup`, `(g *globals) helperCommand()` — Task 9; `userSettingsPath`, `readSettingsFile`, `helperCommand` used 10.
+  - `store.OpenReadOnly(ctx, dataDir string) (*store.Store, error)` (with unexported `openReadOnlyDB`, `readOnlyDSN`, `fileURI`) — Task 10; used only by doctor.
+  - `service.New(Spec) (Unit, error)`, `service.Install(Unit) (bool, error)`, `service.Uninstall(Unit) error`, unexported `systemdQuote`, `unitFileError`, `(g *globals) serviceUnitFor(goos string) (service.Unit, error)` — Task 11 only.
+  - Test helpers `soloHome` (Task 6), `initedHome`, `soloConfigPath`, `notExist`, `settingsPathIn`, `readJSON` (Task 9), `fileToken` (Task 6), `appendPublicURL` (existing, `cmd/dwarpal/export_test.go:21`) are each defined once in `package main` test files and reused later.
