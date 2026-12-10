@@ -16,8 +16,8 @@ import (
 
 // Config is the operator configuration in dwarpal.yaml.
 type Config struct {
-	Listen        string   `yaml:"listen"`         // default ":4318"
-	PublicURL     string   `yaml:"public_url"`     // https URL laptops send to; required by export
+	Listen        string   `yaml:"listen"`         // default "127.0.0.1:4318"
+	PublicURL     string   `yaml:"public_url"`     // URL laptops send to; derived from listen in plain loopback mode; required by export with TLS
 	TLS           TLS      `yaml:"tls"`            // both files or neither
 	DataDir       string   `yaml:"data_dir"`       // required
 	RetentionDays int      `yaml:"retention_days"` // default 90, min 1
@@ -55,7 +55,7 @@ type DisabledBuiltin struct {
 // Defaults returns a Config with every default applied and no required fields set.
 func Defaults() Config {
 	return Config{
-		Listen:        ":4318",
+		Listen:        "127.0.0.1:4318",
 		RetentionDays: 90,
 		Learn: Learn{
 			WindowDays:           30,
@@ -83,10 +83,31 @@ func Load(path string) (Config, error) {
 		// Not wrapped: the decoder error could quote file content.
 		return Config{}, fmt.Errorf("load config %s: file must hold a single YAML document", path)
 	}
+	cfg.derivePublicURL()
 	if err := cfg.Validate(); err != nil {
 		return Config{}, fmt.Errorf("load config %s: %w", path, err)
 	}
 	return cfg, nil
+}
+
+// derivePublicURL fills an empty public_url in plain loopback mode from listen, so a solo
+// install needs none. "localhost" becomes 127.0.0.1 because that is what serve binds. With TLS
+// the server's public name is unknowable here, so public_url stays empty and export asks for it.
+func (c *Config) derivePublicURL() {
+	if c.PublicURL != "" || c.TLS.CertFile != "" || c.TLS.KeyFile != "" {
+		return
+	}
+	host, port, err := net.SplitHostPort(c.Listen)
+	if err != nil || !IsLoopbackHost(host) {
+		return // Validate reports the listen problem
+	}
+	if port == "0" {
+		return // the kernel picks the port at bind time, so no URL can name it now
+	}
+	if host == "localhost" {
+		host = "127.0.0.1"
+	}
+	c.PublicURL = "http://" + net.JoinHostPort(host, port)
 }
 
 // Validate checks required fields, minimums and the TLS/loopback rule.

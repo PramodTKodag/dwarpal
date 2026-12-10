@@ -278,8 +278,8 @@ func RepoName(repo string) string
 package config
 
 type Config struct {
-	Listen        string    `yaml:"listen"`         // default ":4318"
-	PublicURL     string    `yaml:"public_url"`     // https URL laptops send to; required by export
+	Listen        string    `yaml:"listen"`         // default "127.0.0.1:4318"
+	PublicURL     string    `yaml:"public_url"`     // derived from listen in plain loopback mode; required by export with TLS
 	TLS           TLS       `yaml:"tls"`
 	DataDir       string    `yaml:"data_dir"`       // required
 	RetentionDays int       `yaml:"retention_days"` // default 90, min 1
@@ -314,6 +314,7 @@ Validation:
 - TLS: both files are set, or neither.
 - With no TLS, `Listen` must resolve to a loopback host. `Validate` checks the literal host: `127.0.0.1`, `::1`, `localhost`. An empty host is not loopback.
 - `PublicURL`, when set, must be `https://` unless its host is loopback.
+- With no TLS and a loopback listen on a non-zero port, Load derives an empty PublicURL as http://<listen>, with localhost written as 127.0.0.1.
 
 ### `internal/store` (Plan 1, shell; extended in Plans 2 and 3)
 
