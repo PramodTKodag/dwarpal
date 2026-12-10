@@ -40,7 +40,7 @@ func newRootCmd(getenv func(string) string, stdin io.Reader, stdout, stderr io.W
 		"path to dwarpal.yaml (env "+configEnv+"; default: dwarpal.yaml in the per-user config directory)")
 	root.PersistentFlags().StringVar(&g.logLevel, "log-level", "info", "debug, info, warn or error")
 	g.root = root
-	root.AddCommand(newInitCmd(g), newServeCmd(g), newTokenCmd(g), newHealthcheckCmd(g), newSuggestCmd(g), newReplayCmd(g), newExportCmd(g), newReportCmd(g), newVersionCmd(g))
+	root.AddCommand(newInitCmd(g), newServeCmd(g), newTokenCmd(g), newHealthcheckCmd(g), newSuggestCmd(g), newReplayCmd(g), newExportCmd(g), newReportCmd(g), newClientCmd(g), newVersionCmd(g))
 	return root
 }
 
