@@ -658,6 +658,38 @@ func HumanRemoved(previous, current rules.Layers) []rules.ScopedRule
 // MaskEnvSecrets replaces secret-looking env values in a settings file (used for diff.patch).
 func MaskEnvSecrets(settings []byte) ([]byte, error)
 
+// MaskEnvSecretsRaw is MaskEnvSecrets without re-encoding: each secret value under the top-level
+// env becomes "***" in place and every other byte is kept, so a diff shows every byte a rewrite
+// changes on disk.
+func MaskEnvSecretsRaw(settings []byte) ([]byte, error)
+
+// EnvVar is one settings key and its string value.
+type EnvVar struct{ Name, Value string }
+
+// TelemetryEnv lists the variables Claude Code needs to send tool-call events, in output order.
+func TelemetryEnv(t Telemetry) []EnvVar
+
+// ValidIngestToken accepts "dwp_" followed by base64url characters.
+func ValidIngestToken(token string) bool
+
+// EnvOTLPHeaders is the static OTLP headers variable; it carries the ingest token.
+const EnvOTLPHeaders = "OTEL_EXPORTER_OTLP_HEADERS"
+
+// EnvOverrides returns the env keys present in settings among the logs-specific OTLP override
+// keys, then extra, in that order. Key matching is exact. Invalid input wraps ErrInvalidSettings.
+func EnvOverrides(settings []byte, extra ...string) ([]string, error)
+
+// KeyChange is one key SetStringKeys added or replaced. Key is a top-level key or "env.<NAME>".
+type KeyChange struct {
+	Key      string
+	Replaced bool // false when the key was added
+}
+
+// SetStringKeys sets env entries under "env" and top entries as top-level keys, keeping every
+// other key and the order of existing keys. It returns existing unchanged (not re-encoded) when
+// changes is empty.
+func SetStringKeys(existing []byte, env, top []EnvVar) (out []byte, changes []KeyChange, err error)
+
 // SafeText escapes control, bidi and other non-graphic runes and backslashes in call-derived text
 // for terminals; CodeSpan renders call-derived text as a Markdown code span. Use them for every
 // string derived from calls, rules or repo names that reaches a terminal or a report.

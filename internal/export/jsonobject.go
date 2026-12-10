@@ -354,3 +354,29 @@ func canonicalRuleText(r rules.Rule) (string, error) {
 	}
 	return strings.ToValidUTF8(text, "�"), nil
 }
+
+// presentKeys returns the keys o holds, in the order of keys.
+func presentKeys(o *object, keys []string) []string {
+	var out []string
+	for _, k := range keys {
+		if _, ok := o.get(k); ok {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// setStrings sets each value on o, skipping keys that already hold it, and reports the keys it
+// changed in input order.
+func setStrings(o *object, vars []EnvVar) []KeyChange {
+	var changes []KeyChange
+	for _, v := range vars {
+		old, ok := o.get(v.Name)
+		if ok && old == v.Value {
+			continue
+		}
+		o.set(v.Name, v.Value)
+		changes = append(changes, KeyChange{Key: v.Name, Replaced: ok})
+	}
+	return changes
+}
