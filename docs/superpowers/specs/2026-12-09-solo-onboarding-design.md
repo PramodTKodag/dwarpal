@@ -84,17 +84,20 @@ because `export` re-replays the exact rules it writes (ADR 0010). `--repos` stay
 
 Per-user only (macOS LaunchAgent, Linux `systemd --user` unit). The unit holds no secrets. The
 command writes the unit, shows it, and prints the exact enable command (`launchctl bootstrap`
-or `systemctl --user enable --now`) for the user to run. `uninstall` removes the unit. Refuses
-on Windows.
+or `systemctl --user enable --now`) for the user to run. `uninstall` removes the unit. On Windows
+the command returns a clear "unsupported" error at runtime. The Windows release still builds.
 
 ## Server changes
 
 - Built-in default `listen` becomes `127.0.0.1:4318`. Today `:4318` without TLS fails
   validation, so a default config does not boot. Team servers set an explicit address and TLS.
 - `public_url` is optional in plain loopback mode and is derived from `listen`.
-- Host check, one code path driven by config. Plain loopback mode accepts `127.0.0.1:<port>`,
-  `localhost:<port>` and `[::1]:<port>`. TLS mode accepts the host of `public_url`. Anything
-  else gets 421. Handler tests send a correct Host. There is no test-only bypass.
+- Host check, one code path driven by config. It compares the hostname only, never the port.
+  `127.0.0.1`, `localhost` and `::1` are always accepted, and in TLS mode the host of
+  `public_url` is accepted too. Anything else gets 421. DNS rebinding needs an attacker-chosen
+  hostname, so the port adds nothing, and ignoring it keeps published container ports (Compose
+  `DWARPAL_PORT`) and the existing docker-e2e script working. Handler tests send a correct Host.
+  There is no test-only bypass.
 - Origin check. Any request with an `Origin` header gets 403. OTLP exporters send none.
 - `/healthz` stays unauthenticated and returns only `ok`.
 
@@ -110,11 +113,16 @@ on Windows.
 
 ## Paths and permissions
 
-- Config: `os.UserConfigDir()/dwarpal`. Data (SQLite): macOS `~/Library/Application Support/dwarpal`,
-  Linux `$XDG_DATA_HOME` or `~/.local/share/dwarpal`. `--data-dir` overrides.
+- macOS: config, `dwarpal.yaml` and `ingest-token` in `~/Library/Application Support/dwarpal/`;
+  database in `~/Library/Application Support/dwarpal/data/`.
+- Linux: config in `os.UserConfigDir()/dwarpal` (`~/.config/dwarpal`); database in
+  `$XDG_DATA_HOME/dwarpal` or `~/.local/share/dwarpal`.
+- `--data-dir` overrides the data directory. The token file is never inside `data_dir`, because
+  `data_dir` is what gets backed up.
 - Directories 0700, files 0600. `store.Open` already refuses anything looser, so `init` must
   create directories with 0700.
-- Backups use `VACUUM INTO`, never a copy of the live database.
+- Backup and restore stay as documented in `docs/operations.md`. A live-database snapshot command
+  is out of scope.
 
 ## Errors and privacy
 
@@ -140,7 +148,9 @@ TDD, tests first.
   `healthcheck` and `version`), amends 0001 and 0015 to allow the opt-in write to a user settings
   file, and adds the Host and Origin rules and the token file to 0012.
 - Add `clientsetup` (may import `export`) and `service` to the archtest table.
-- `.golangci.yml` needs no change, because `doctor` reuses the healthcheck probe.
+- Add `internal/service` to the `[core]` forbidigo exclusion path in `.golangci.yml` (today it
+  lists only `config`, `store`, `ingest`, `jobs`, `archtest` and `cmd/dwarpal`). `doctor` needs no
+  change there, because it reuses the healthcheck probe.
 
 ## Checks before the plan commits to the design
 
@@ -148,7 +158,8 @@ TDD, tests first.
    `docs/operations.md` says managed settings only. Research says user settings work. Untested.
    If this fails, `client setup` has no valid target and the delivery path must change.
 2. Does Claude Code recover when the receiver is down at startup?
-3. Does the Host allowlist pass behind a published container port, so team Docker keeps working?
+3. Does Claude Code send a Host header the allowlist accepts, and do the healthcheck probe and
+   the docker-e2e script still pass with the hostname-only Host check?
 
 ## Out of scope
 
