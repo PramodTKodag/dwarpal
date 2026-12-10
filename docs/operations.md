@@ -219,6 +219,8 @@ Run every other command as the same user: `sudo -u dwarpal dwarpal <command> --c
 
 Dwarpal serves TLS itself, with TLS 1.2 or later. Plain HTTP is allowed only when `listen` is a loopback address (`127.0.0.1`, `::1` or `localhost`); otherwise startup fails. A container is never reachable on loopback from laptops, so a containerized Dwarpal always needs TLS.
 
+**Host and Origin rules.** Dwarpal checks every request's `Host` header against an allowlist of hostnames only (the port is ignored). `127.0.0.1`, `localhost` and `::1` are always allowed, and in TLS mode so is the host of `public_url`. Any other `Host` gets 421, and any request carrying an `Origin` header gets 403. So laptops must send to the `public_url` hostname, not to a bare IP or another alias, and a reverse proxy in front must forward a `Host` that matches. With TLS enabled, set `public_url`: while it is empty, only loopback requests are accepted. A loopback solo install is unaffected.
+
 **Prefer your company's internal CA.**
 - Ask it for a server certificate whose subject alternative names include the host in `public_url`.
 - `localhost` and `127.0.0.1` are optional. The container healthcheck connects over loopback and checks the certificate against `127.0.0.1`, then `localhost`, then the first DNS name in the certificate, so the public host alone works.
@@ -328,7 +330,7 @@ Setup:
 - [ ] Get a server certificate from the internal CA, or follow [TLS certificates](#tls-certificates).
 - [ ] Install with Compose, run `token create`, start the service, and check `docker compose ps` shows `(healthy)`.
 - [ ] Ship the telemetry snippet through MDM to the pilot group only.
-- [ ] Within a day, check `docker compose logs dwarpal`. Ingest requests should succeed. 401 means a wrong or missing token header. TLS errors on laptops mean they don't trust the certificate.
+- [ ] Within a day, check `docker compose logs dwarpal`. Ingest requests should succeed. 401 means a wrong or missing token header. 421 means the request's `Host` is not `public_url`'s hostname (or `public_url` is empty); 403 means the request carried an `Origin` header (see [Host and Origin rules](#tls-certificates)). TLS errors on laptops mean they don't trust the certificate.
 
 After one to two weeks:
 
