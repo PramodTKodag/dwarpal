@@ -211,7 +211,7 @@ func TestInstallRefusesSymlinkAtDestination(t *testing.T) {
 	}
 }
 
-func TestInstallReplacesChangedUnit(t *testing.T) {
+func TestInstallRefusesDifferentUnit(t *testing.T) {
 	home := t.TempDir()
 	u, err := New(spec("linux", home))
 	if err != nil {
@@ -220,11 +220,79 @@ func TestInstallReplacesChangedUnit(t *testing.T) {
 	if _, err := Install(u); err != nil {
 		t.Fatal(err)
 	}
+	installed := string(u.Content)
 	u.Content = append(u.Content, "# changed\n"...)
-	if changed, err := Install(u); err != nil || !changed {
-		t.Fatalf("Install of changed content = %v, %v", changed, err)
+	changed, err := Install(u)
+	if !errors.Is(err, ErrUnitDiffers) || changed {
+		t.Fatalf("Install over a different unit = %v, %v; want ErrUnitDiffers", changed, err)
 	}
-	if got, _ := os.ReadFile(u.Path); string(got) != string(u.Content) {
-		t.Fatalf("unit not replaced:\n%s", got)
+	if strings.Contains(err.Error(), home) {
+		t.Fatalf("error names a path: %v", err)
+	}
+	if got, _ := os.ReadFile(u.Path); string(got) != installed {
+		t.Fatalf("the existing unit was touched:\n%s", got)
+	}
+	assertOnlyUnitIn(t, u)
+}
+
+func TestInstallLeavesNoTempFile(t *testing.T) {
+	u, err := New(spec("linux", t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(u); err != nil {
+		t.Fatal(err)
+	}
+	assertOnlyUnitIn(t, u)
+	if info, err := os.Stat(u.Path); err != nil || info.Mode().Perm() != 0o644 {
+		t.Fatalf("unit file mode: %v", err)
+	}
+}
+
+func TestInstallFailureLeavesNoTempFile(t *testing.T) {
+	u, err := New(spec("linux", t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(u.Path, "x"), 0o700); err != nil { // a directory where the unit goes
+		t.Fatal(err)
+	}
+	if _, err := Install(u); err == nil {
+		t.Fatal("Install over a directory succeeded")
+	}
+	entries, err := os.ReadDir(filepath.Dir(u.Path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != filepath.Base(u.Path) {
+		t.Fatalf("directory holds %d entries after a failed Install, want only the directory at the unit path", len(entries))
+	}
+}
+
+// assertOnlyUnitIn fails when the unit's directory holds anything but the unit file, such as a
+// leftover temp file.
+func assertOnlyUnitIn(t *testing.T, u Unit) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Dir(u.Path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != filepath.Base(u.Path) {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("unit directory holds %v, want only the unit", names)
+	}
+}
+
+func TestSupported(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		if err := Supported(goos); err != nil {
+			t.Errorf("Supported(%s) = %v", goos, err)
+		}
+	}
+	if err := Supported("windows"); !errors.Is(err, ErrUnsupportedOS) {
+		t.Errorf("Supported(windows) = %v, want ErrUnsupportedOS", err)
 	}
 }

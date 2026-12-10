@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/PramodTKodag/dwarpal/internal/service"
 )
+
+var errServiceAsRoot = errors.New("service install sets up a per-user service and must not run as root; run it as the user who runs Claude Code")
 
 func newServiceCmd(g *globals) *cobra.Command {
 	cmd := &cobra.Command{
@@ -23,7 +26,7 @@ func newServiceCmd(g *globals) *cobra.Command {
 			Short: "Write the LaunchAgent or systemd --user unit and print the command that enables it",
 			Long:  "Writes the unit file and shows it. It never enables or starts anything: run the printed command yourself.",
 			Args:  cobra.NoArgs,
-			RunE:  func(*cobra.Command, []string) error { return g.runServiceInstall(runtime.GOOS) },
+			RunE:  func(*cobra.Command, []string) error { return g.runServiceInstall(runtime.GOOS, os.Geteuid()) },
 		},
 		&cobra.Command{
 			Use:   "uninstall",
@@ -39,6 +42,9 @@ func newServiceCmd(g *globals) *cobra.Command {
 }
 
 func (g *globals) serviceUnitFor(goos string) (service.Unit, error) {
+	if err := service.Supported(goos); err != nil {
+		return service.Unit{}, fmt.Errorf("service: %w", err)
+	}
 	cfgPath, err := g.configFile()
 	if err != nil {
 		return service.Unit{}, err
@@ -61,12 +67,18 @@ func (g *globals) serviceUnitFor(goos string) (service.Unit, error) {
 	return u, nil
 }
 
-func (g *globals) runServiceInstall(goos string) error {
-	if _, err := g.loadConfig(); err != nil {
-		return err
-	}
+// runServiceInstall checks the OS first (so Windows gets "not supported" before anything about
+// its config), then refuses root (euid is os.Geteuid; a parameter so tests can inject it), then
+// requires a valid config, then writes the unit.
+func (g *globals) runServiceInstall(goos string, euid int) error {
 	u, err := g.serviceUnitFor(goos)
 	if err != nil {
+		return err
+	}
+	if euid == 0 {
+		return errServiceAsRoot
+	}
+	if _, err := g.loadConfig(); err != nil {
 		return err
 	}
 	changed, err := service.Install(u)
