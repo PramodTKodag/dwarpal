@@ -189,3 +189,32 @@ func assertTokenNowhere(t *testing.T, token, dataDir string, r result) {
 		return nil
 	})
 }
+
+// A kept config may name a relative data_dir. It resolves against the working directory, as
+// store.Open does, and the token file must still stay out of it.
+func TestInitRefusesTokenInsideRelativeDataDir(t *testing.T) {
+	env, _ := soloHome(t)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(dir, config.ConfigFileName), "listen: 127.0.0.1:4318\ndata_dir: .\n")
+	t.Chdir(dir)
+	r := runCLI(t, env, "--config", config.ConfigFileName, "init")
+	if !errors.Is(r.err, errTokenInsideDataDir) {
+		t.Fatalf("err = %v, want errTokenInsideDataDir", r.err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, config.TokenFileName)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("wrote a token file inside a relative data_dir")
+	}
+}
+
+// within fails closed: a path it cannot relate to dir counts as inside.
+func TestWithinFailsClosedWhenPathsCannotBeRelated(t *testing.T) {
+	if !within("relative/dir", filepath.Join(t.TempDir(), "ingest-token")) {
+		t.Fatal("within reported a token path as outside a data dir it could not compare")
+	}
+	if within(filepath.Join(t.TempDir(), "a"), filepath.Join(t.TempDir(), "b")) {
+		t.Fatal("within reported unrelated absolute paths as inside")
+	}
+}

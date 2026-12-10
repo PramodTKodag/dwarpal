@@ -76,10 +76,16 @@ func (g *globals) runInit(ctx context.Context, opts initOptions) error {
 	if err != nil {
 		return err
 	}
-	if within(cfg.DataDir, tokenPath) { // a kept config may name another data_dir
+	// A kept config may name another, even a relative, data_dir. store.Open resolves a relative
+	// one against the working directory, so resolve it the same way before comparing.
+	keptDataDir, err := filepath.Abs(cfg.DataDir)
+	if err != nil {
+		return fmt.Errorf("init: data dir: %w", err)
+	}
+	if within(keptDataDir, tokenPath) {
 		return errTokenInsideDataDir
 	}
-	return g.initToken(ctx, cfg.DataDir, tokenPath, opts.replaceToken)
+	return g.initToken(ctx, keptDataDir, tokenPath, opts.replaceToken)
 }
 
 // initDataDir is --data-dir made absolute, or the per-user data directory. Windows has no
@@ -99,10 +105,14 @@ func (g *globals) initDataDir(flag string) (string, error) {
 	return dirs.Data, nil
 }
 
-// within reports whether path is dir or below it.
+// within reports whether path is dir or below it. It fails closed: paths it cannot relate (one
+// absolute, one relative) count as inside, so a token file is never written on a guess.
 func within(dir, path string) bool {
 	rel, err := filepath.Rel(dir, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	if err != nil {
+		return true
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // ensurePrivateDir creates dir with 0700 and refuses an existing one others can access.
@@ -179,10 +189,13 @@ func (g *globals) reconcileToken(ctx context.Context, st *store.Store, tokenPath
 	switch {
 	case replace || (!hasHash && !hasFile):
 		token := newToken()
-		if err := writeFileAtomic(tokenPath, []byte(token+"\n"), 0o600); err != nil {
-			return fmt.Errorf("init: token: %w", err)
+		err := installTokenFile(tokenPath, token, func() error {
+			return st.SetIngestTokenHash(ctx, ingest.HashToken(token))
+		})
+		if errors.Is(err, errTokenFileNotUpdated) {
+			return fmt.Errorf("init: token: %w; run dwarpal init --replace-token again", err)
 		}
-		if err := st.SetIngestTokenHash(ctx, ingest.HashToken(token)); err != nil {
+		if err != nil {
 			return fmt.Errorf("init: token: %w", err)
 		}
 		fmt.Fprintf(g.stdout, "wrote    %s (ingest token, 0600)\n", tokenPath)

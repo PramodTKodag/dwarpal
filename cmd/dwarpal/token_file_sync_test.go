@@ -137,3 +137,22 @@ func TestFinishRotatePrintsTokenWhenFileIsStale(t *testing.T) {
 		t.Fatalf("token must be on stdout exactly once: stdout %q, stderr %q", stdout.String(), stderr.String())
 	}
 }
+
+// init --replace-token installs a token file where none exists, in the same safe order: when the
+// hash is refused, no token file is left behind.
+func TestInstallTokenFileHashFailureLeavesNoFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, config.TokenFileName)
+	if err := installTokenFile(path, "dwp_new", func() error { return errHashStore }); !errors.Is(err, errHashStore) {
+		t.Fatalf("err = %v, want the store error", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("a failed install left %d entries", len(entries))
+	}
+	if err := installTokenFile(path, "dwp_new", func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "dwp_new\n" || mode(t, path) != 0o600 {
+		t.Fatalf("installed file = %q", got)
+	}
+}

@@ -52,31 +52,39 @@ func readTokenFile(path string) (string, error) {
 	return token, nil
 }
 
-// errTokenFileNotUpdated means the new token's hash is stored but ingest-token still holds the
-// old token.
-var errTokenFileNotUpdated = errors.New("the new token is active, but ingest-token still holds the old one")
+// errTokenFileNotUpdated means the new token's hash is stored but ingest-token was not updated.
+var errTokenFileNotUpdated = errors.New("the new token is active, but ingest-token was not updated")
 
-// replaceTokenFile runs setHash and, when a token file exists at path, moves it to token in the
-// only safe order: stage the new file (0600), store the hash, rename. If staging or setHash
-// fails, the staged file is removed and nothing has changed. If the rename fails after setHash,
-// the error wraps errTokenFileNotUpdated. It never creates a token file: only init does that.
+// replaceTokenFile runs setHash and, when a token file exists at path, moves it to token through
+// installTokenFile. With no file it only runs setHash: rotate never creates a token file, only
+// init does.
 func replaceTokenFile(path, token string, setHash func() error) (updated bool, err error) {
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return false, setHash()
 	} else if err != nil {
 		return false, fileError("check", config.TokenFileName, err)
 	}
+	if err := installTokenFile(path, token, setHash); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// installTokenFile puts token in the file at path in the only safe order: stage the new file
+// (0600), store the hash, rename. If staging or setHash fails, the staged file is removed and
+// nothing has changed. If the rename fails after setHash, the error wraps errTokenFileNotUpdated.
+func installTokenFile(path, token string, setHash func() error) error {
 	pending, err := stageFile(path, []byte(token+"\n"), 0o600)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if err := setHash(); err != nil {
 		pending.discard()
-		return false, err
+		return err
 	}
 	if err := pending.commit(); err != nil {
 		pending.discard()
-		return false, fmt.Errorf("%w: %w", errTokenFileNotUpdated, err)
+		return fmt.Errorf("%w: %w", errTokenFileNotUpdated, err)
 	}
-	return true, nil
+	return nil
 }
