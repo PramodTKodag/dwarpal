@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,6 +18,8 @@ import (
 	"github.com/PramodTKodag/dwarpal/internal/jobs"
 )
 
+var errIngestTokenNeedsCompany = errors.New("--ingest-token-file requires --company")
+
 func newReportCmd(g *globals) *cobra.Command {
 	var opts jobs.ExportOptions
 	cmd := &cobra.Command{
@@ -25,10 +28,15 @@ func newReportCmd(g *globals) *cobra.Command {
 		Long: "Runs suggest, then replay, then export into --out, and prints the result and the diff.\n" +
 			"Replay is a mandatory gate: if it fails, report stops with exit code 2 and writes nothing into --out.\n" +
 			"Each step takes the job lock on its own; export replays the exact rules it writes again.\n" +
-			"The company file carries the ingest token only when you pass --ingest-token-file (team exports);\n" +
-			"the per-user ingest-token file is never copied into the export.",
+			"A solo report writes only the repo rule files, report.md and diff.patch.\n" +
+			"Pass --company for a team export: it also writes company/managed-settings.json, which carries\n" +
+			"the ingest token only when you pass --ingest-token-file; the per-user ingest-token file is\n" +
+			"never copied into the export.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if opts.IngestTokenFile != "" && !opts.IncludeCompany {
+				return errIngestTokenNeedsCompany
+			}
 			logger, err := g.logger(false)
 			if err != nil {
 				return err
@@ -48,7 +56,8 @@ func newReportCmd(g *globals) *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&opts.ReposDir, "repos", "", "directory whose immediate children are git checkouts (required)")
 	f.StringVar(&opts.OutDir, "out", jobs.DefaultOutDir, "directory that receives one export-<timestamp> folder per run")
-	f.StringVar(&opts.IngestTokenFile, "ingest-token-file", "", "file holding the ingest token for OTEL_EXPORTER_OTLP_HEADERS (team exports only; there is no default)")
+	f.BoolVar(&opts.IncludeCompany, "company", false, "also write company/managed-settings.json (team exports)")
+	f.StringVar(&opts.IngestTokenFile, "ingest-token-file", "", "file holding the ingest token for OTEL_EXPORTER_OTLP_HEADERS (needs --company; there is no default)")
 	if err := cmd.MarkFlagRequired("repos"); err != nil {
 		panic(fmt.Sprintf("report: mark --repos required: %v", err)) // programming error: flag defined above
 	}

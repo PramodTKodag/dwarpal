@@ -106,7 +106,7 @@ func TestPlanExport(t *testing.T) {
 	set.Drift = learn.Drift{NewTools: []string{"WebFetch"}, UnresolvedCalls: 2}
 	checkouts := map[string]string{frontendRepo: "/repos/frontend"}
 
-	p, err := planExport(set, existing, checkouts, []rules.ScopedRule{removedCompany, removedRepo}, deny, "")
+	p, err := planExport(set, existing, checkouts, []rules.ScopedRule{removedCompany, removedRepo}, deny, "", true)
 	if err != nil {
 		t.Fatalf("planExport: %v", err)
 	}
@@ -150,12 +150,67 @@ func TestPlanExport(t *testing.T) {
 
 func TestPlanExportWithCompanyFileOmitsScratchWarning(t *testing.T) {
 	set := learnSet(suggestion("c1", companyAllow("git status *")))
-	p, err := planExport(set, rules.Layers{}, nil, nil, nil, "/etc/claude-code/managed-settings.json")
+	p, err := planExport(set, rules.Layers{}, nil, nil, nil, "/etc/claude-code/managed-settings.json", true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(p.warnings) != 0 {
 		t.Errorf("warnings = %q, want none", p.warnings)
+	}
+}
+
+// Without the company file there is nothing to generate "from scratch", so the planner does not
+// warn about a missing --company-file; the per-repo warnings stay.
+func TestPlanExportWithoutCompanyOmitsScratchWarning(t *testing.T) {
+	set := learnSet(suggestion("f1", repoAllow(frontendRepo, "npm test *")), suggestion("b1", repoAllow(backendRepo, "go test *")))
+	p, err := planExport(set, rules.Layers{}, map[string]string{frontendRepo: "/repos/frontend"}, nil, nil, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"Repo `github.com/acme/backend` has suggestions but no checkout under --repos; its rules were not exported."}
+	if diff := cmp.Diff(want, p.warnings); diff != "" {
+		t.Errorf("warnings (-want +got):\n%s", diff)
+	}
+}
+
+// A company-scope suggestion has no file to go into in a solo export: it is skipped with a
+// warning and is not written, reported, recorded as exported or replayed. The same suggestion in
+// a team export is written as before.
+func TestPlanExportSkipsCompanyRulesWithoutCompanyFile(t *testing.T) {
+	company := companyAllow("git status *")
+	repo := repoAllow(frontendRepo, "npm test *")
+	set := learnSet(suggestion("c1", company), suggestion("f1", repo))
+	checkouts := map[string]string{frontendRepo: "/repos/frontend"}
+
+	solo, err := planExport(set, rules.Layers{}, checkouts, nil, nil, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string][]rules.ScopedRule{
+		"write": solo.write.Rules(), "exported": solo.exported.Rules(), "proposed": solo.proposed.Rules(),
+	} {
+		if slices.Contains(got, company) || !slices.Contains(got, repo) {
+			t.Errorf("solo %s = %v; want the repo rule and not the company rule", name, got)
+		}
+	}
+	if len(solo.reported.Suggestions) != 1 || solo.reported.Suggestions[0].Rule != repo {
+		t.Errorf("solo reported = %v, want only the repo suggestion", solo.reported.Suggestions)
+	}
+	wantWarnings := []string{
+		"Rule company allow `Bash(git status *)` was not exported: it applies company-wide, and a solo report " +
+			"writes no company file. Run dwarpal report --company to include company-wide rules.",
+	}
+	if diff := cmp.Diff(wantWarnings, solo.warnings); diff != "" {
+		t.Errorf("solo warnings (-want +got):\n%s", diff)
+	}
+
+	team, err := planExport(set, rules.Layers{}, checkouts, nil, nil, "company.json", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(team.write.Rules(), company) || !slices.Contains(team.exported.Rules(), company) || len(team.warnings) != 0 {
+		t.Errorf("team write = %v, exported = %v, warnings = %q; want the company rule written and no warning",
+			team.write.Rules(), team.exported.Rules(), team.warnings)
 	}
 }
 
@@ -181,7 +236,7 @@ func TestPlanExportDropsRulesLearnWouldBlock(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			set := learnSet(suggestion("s1", tt.suggested))
 			existing := layers(repoAllow(frontendRepo, "npm test *"))
-			p, err := planExport(set, existing, checkouts, []rules.ScopedRule{tt.removed}, nil, "company.json")
+			p, err := planExport(set, existing, checkouts, []rules.ScopedRule{tt.removed}, nil, "company.json", true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -206,7 +261,7 @@ func TestPlanExportWarnsOncePerUndiscoveredRepo(t *testing.T) {
 		suggestion("b1", repoAllow(backendRepo, "go test *")),
 		suggestion("b2", repoAllow(backendRepo, "go vet *")),
 	)
-	p, err := planExport(set, rules.Layers{}, nil, nil, nil, "company.json")
+	p, err := planExport(set, rules.Layers{}, nil, nil, nil, "company.json", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +282,7 @@ func TestPlanExportFencesCallDerivedText(t *testing.T) {
 	repo := "github.com/acme/[x](https:"
 	removed := companyAllow("echo `[x](https://evil.example)`")
 	set := learnSet(suggestion("c1", removed), suggestion("r1", repoAllow(repo, "make *")))
-	p, err := planExport(set, rules.Layers{}, nil, []rules.ScopedRule{removed}, nil, "company.json")
+	p, err := planExport(set, rules.Layers{}, nil, []rules.ScopedRule{removed}, nil, "company.json", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +307,7 @@ func TestPlanExportRefusesNonCanonicalRules(t *testing.T) {
 		// Not written (no checkout), so not checked.
 		suggestion("b1", repoAllow(backendRepo, "go secret:*")),
 	)
-	_, err := planExport(set, rules.Layers{}, map[string]string{frontendRepo: "/repos/frontend"}, nil, nil, "")
+	_, err := planExport(set, rules.Layers{}, map[string]string{frontendRepo: "/repos/frontend"}, nil, nil, "", true)
 	if !errors.Is(err, rules.ErrInvalidRule) {
 		t.Fatalf("err = %v, want rules.ErrInvalidRule", err)
 	}
@@ -269,7 +324,7 @@ func TestFreshReplay(t *testing.T) {
 		t.Helper()
 		existing := layers(repoAllow(frontendRepo, "make build *"))
 		set := learnSet(suggestion("f1", repoAllow(frontendRepo, "npm test *")))
-		p, err := planExport(set, existing, map[string]string{frontendRepo: "/repos/frontend"}, nil, nil, "company.json")
+		p, err := planExport(set, existing, map[string]string{frontendRepo: "/repos/frontend"}, nil, nil, "company.json", true)
 		if err != nil {
 			t.Fatal(err)
 		}

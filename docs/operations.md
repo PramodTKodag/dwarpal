@@ -143,6 +143,7 @@ The exports now sit in `~/dwarpal-exports/export-<timestamp>/`, owned by you, st
   ```
 
   Earlier runs stay as they are. A run that fails removes its temporary `.tmp-*` folder, so it never leaves a partial export.
+- `dwarpal report` is the solo shortcut for this folder. It writes the repo files, `report.md` and `diff.patch`, with no `company/` and no company-file warnings. With no company file to carry the deny list, it merges the deny list (built-ins, `deny_list.extra_file`, minus `deny_list.disable`) into `permissions.deny` of every repo file it writes, and `diff.patch` shows it. Merging never removes an entry, so turning a deny entry off later does not take it out of repo files already written. Rules that apply company-wide are skipped, with one warning each. `dwarpal report --company` is the team opt-in: it adds the company file and those rules, and keeps the deny list out of the repo files. It has no `--company-file`, so it always builds the company file from scratch and warns about it.
 - To put the ingest token into the company file, mount it read-only and pass `--ingest-token-file`:
 
   ```sh
@@ -159,7 +160,7 @@ The exports now sit in `~/dwarpal-exports/export-<timestamp>/`, owned by you, st
   sudo chmod 0400 /root/dwarpal-ingest.token
   ```
 
-  Without `--ingest-token-file`, export warns that the company file has no `OTEL_EXPORTER_OTLP_HEADERS`. A solo setup does not need it: the client helper sends the token. `report` takes the same flag and never reads the per-user `ingest-token` file on its own.
+  Without `--ingest-token-file`, export warns that the company file has no `OTEL_EXPORTER_OTLP_HEADERS`. A solo setup does not need it: the client helper sends the token. `report --company` takes the same flag; `report` without `--company` writes no company file and refuses `--ingest-token-file`. Neither reads the per-user `ingest-token` file on its own.
 - If laptops already get a managed-settings file, pass the current one read-only with `--company-file` (for example `-v /srv/mdm/managed-settings.json:/run/dwarpal/managed-settings.json:ro … --company-file /run/dwarpal/managed-settings.json`), to `suggest` and `replay` too. Without it, export warns and generates the company file from scratch, and shipping it replaces your other managed settings. Export also warns when that file sets `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`, `_HEADERS` or `_PROTOCOL`, which override the endpoint Dwarpal writes; remove them.
 - Exit codes:
   - 0: ok.

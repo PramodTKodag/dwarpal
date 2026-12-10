@@ -68,7 +68,7 @@ func TestExportWritesTreeByteIdenticalOnRerun(t *testing.T) {
 		suggestion("b1", repoAllow(backendRepo, "go test *")),
 	)
 	passReplay(t, st, setID)
-	opts := ExportOptions{Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out}
+	opts := ExportOptions{Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out, IncludeCompany: true}
 
 	res, err := Export(ctx, st, cfg, opts)
 	if err != nil {
@@ -136,6 +136,175 @@ func TestExportWritesTreeByteIdenticalOnRerun(t *testing.T) {
 	wantExported := rules.Layers{}.Add(companyAllow("git status *")).Add(repoAllow(frontendRepo, "npm test *"))
 	if diff := cmp.Diff(wantExported, rec.Exported, cmpopts.EquateEmpty()); diff != "" {
 		t.Errorf("recorded rules (-want +got):\n%s", diff)
+	}
+}
+
+// A solo export (IncludeCompany false) writes the repo files, diff.patch and report.md, and
+// none of the company file or the warnings about it. The deny list still takes part in the
+// fresh replay: it is just not written to a file.
+func TestExportWithoutCompanyWritesOnlyRepoFiles(t *testing.T) {
+	st, cfg, reposDir, out := exportFixture(t)
+	passReplay(t, st, saveSet(t, st,
+		suggestion("f1", repoAllow(frontendRepo, "npm test *")),
+		suggestion("b1", repoAllow(backendRepo, "go test *")),
+	))
+	res, err := Export(t.Context(), st, cfg, ExportOptions{Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff([]string{"diff.patch", "report.md", frontendSettingsPath}, res.Files); diff != "" {
+		t.Errorf("Files (-want +got):\n%s", diff)
+	}
+	tree := readTree(t, res.Dir)
+	if _, ok := tree[companyOutPath]; ok {
+		t.Error("solo export wrote the company file")
+	}
+	for _, text := range []string{"company/managed-settings.json", "OTEL_EXPORTER_OTLP"} {
+		if strings.Contains(tree[diffOutPath], text) {
+			t.Errorf("diff.patch mentions %q:\n%s", text, tree[diffOutPath])
+		}
+	}
+	for _, gone := range []string{"No --company-file given", "No ingest token was given", "Server-managed settings"} {
+		if hasWarning(res.Warnings, gone) || strings.Contains(tree[reportOutPath], gone) {
+			t.Errorf("solo export warns %q: %q", gone, res.Warnings)
+		}
+	}
+	wantWarnings := []string{
+		"Repo `github.com/acme/backend` has suggestions but no checkout under --repos; its rules were not exported.",
+		"Claude Code permission rules for Bash, Read and Edit are not a security boundary. Pair them with Claude Code sandboxing.",
+		"Repo rules in .claude/settings.json apply only when a Claude Code session starts at the repository root.",
+	}
+	if diff := cmp.Diff(wantWarnings, res.Warnings); diff != "" {
+		t.Errorf("Warnings (-want +got):\n%s", diff)
+	}
+}
+
+// A promoted company rule is skipped in a solo export: not in any file, not under "Rules added",
+// not recorded as exported; the warning says how to include it.
+func TestExportWithoutCompanySkipsCompanyRules(t *testing.T) {
+	st, cfg, reposDir, out := exportFixture(t)
+	passReplay(t, st, saveSet(t, st,
+		suggestion("c1", companyAllow("git status *")),
+		suggestion("f1", repoAllow(frontendRepo, "npm test *")),
+	))
+	res, err := Export(t.Context(), st, cfg, ExportOptions{Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := readTree(t, res.Dir)
+	if strings.Contains(tree[frontendSettingsPath], "git status") {
+		t.Errorf("company rule leaked into the repo file:\n%s", tree[frontendSettingsPath])
+	}
+	if strings.Contains(tree[diffOutPath], "git status") {
+		t.Errorf("company rule leaked into diff.patch:\n%s", tree[diffOutPath])
+	}
+	rulesAdded := strings.Split(strings.Split(tree[reportOutPath], "## Rules added")[1], "## Deny-list conflicts")[0]
+	if strings.Contains(rulesAdded, "git status") || !strings.Contains(rulesAdded, "npm test") {
+		t.Errorf("Rules added = %s; want the repo rule only", rulesAdded)
+	}
+	if !hasWarning(res.Warnings, "Run dwarpal report --company to include company-wide rules") {
+		t.Errorf("no company-skipped warning in %q", res.Warnings)
+	}
+	rec, err := st.LatestExport(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(rec.Exported.Rules(), companyAllow("git status *")) {
+		t.Errorf("company rule recorded as exported: %v", rec.Exported.Rules())
+	}
+}
+
+// A solo export has no company file, so the deny list the replay counts on goes into every repo
+// file it writes. The rejected force push that the written "git *" rule would allow is blocked
+// only by that deny list; the deny entries are in the file and in diff.patch for review.
+func TestExportWithoutCompanyWritesTheDenyListIntoRepoFiles(t *testing.T) {
+	st, cfg, reposDir, out := exportFixture(t)
+	passReplay(t, st, saveSet(t, st, suggestion("f1", repoAllow(frontendRepo, "git *"))))
+	upsert(t, st, rejectedBash("toolu_d", "u1", frontendRepo, "git push --force origin main"))
+	res, err := Export(t.Context(), st, cfg, ExportOptions{Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out})
+	if err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	tree := readTree(t, res.Dir)
+	for _, want := range []string{`"Bash(git push --force*)"`, `"Bash(sudo *)"`, `"Read(.env)"`, `"Bash(git *)"`, `"model": "sonnet"`} {
+		if !strings.Contains(tree[frontendSettingsPath], want) {
+			t.Errorf("repo file lacks %s:\n%s", want, tree[frontendSettingsPath])
+		}
+	}
+	if !strings.Contains(tree[diffOutPath], `+      "Bash(git push --force*)"`) {
+		t.Errorf("diff.patch does not show the deny entries for review:\n%s", tree[diffOutPath])
+	}
+}
+
+// The deny merge never removes or duplicates: an existing deny entry stays, an entry the file
+// already has is not repeated, and a second export over the first one's file is byte-identical.
+func TestExportWithoutCompanyDenyMergeKeepsAndDedups(t *testing.T) {
+	st, cfg, reposDir, out := exportFixture(t)
+	settings := filepath.Join(reposDir, "frontend", ".claude", "settings.json")
+	writeFile(t, settings, `{"model": "sonnet", "permissions": {"deny": ["Bash(custom *)", "Bash(sudo *)"]}}`+"\n")
+	passReplay(t, st, saveSet(t, st, suggestion("f1", repoAllow(frontendRepo, "npm test *"))))
+	opts := ExportOptions{Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out}
+	first, err := Export(t.Context(), st, cfg, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := readTree(t, first.Dir)[frontendSettingsPath]
+	if !strings.Contains(got, `"Bash(custom *)"`) || !strings.Contains(got, `"model": "sonnet"`) {
+		t.Errorf("merge dropped existing content:\n%s", got)
+	}
+	if n := strings.Count(got, `"Bash(sudo *)"`); n != 1 {
+		t.Errorf("Bash(sudo *) appears %d times, want 1:\n%s", n, got)
+	}
+
+	writeFile(t, settings, got)
+	opts.Now = jobNow.Add(time.Second)
+	second, err := Export(t.Context(), st, cfg, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again := readTree(t, second.Dir)[frontendSettingsPath]; again != got {
+		t.Errorf("second export changed the merged file (-first +second):\n%s", cmp.Diff(got, again))
+	}
+}
+
+// The deny list is governed by the config, so it is never recorded as exported, and a built-in the
+// operator disabled is not written.
+func TestExportWithoutCompanyDoesNotRecordOrWriteDisabledDeny(t *testing.T) {
+	st, cfg, reposDir, out := exportFixture(t)
+	cfg.DenyList = config.DenyList{Disable: []config.DisabledBuiltin{{Rule: "Read(.env)", Reason: "Fixture: allow reading .env."}}}
+	passReplay(t, st, saveSet(t, st, suggestion("f1", repoAllow(frontendRepo, "npm test *"))))
+	res, err := Export(t.Context(), st, cfg, ExportOptions{Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := readTree(t, res.Dir)[frontendSettingsPath]
+	if strings.Contains(file, `"Read(.env)"`) || !strings.Contains(file, `"Bash(sudo *)"`) {
+		t.Errorf("repo file does not follow the deny_list config:\n%s", file)
+	}
+	rec, err := st.LatestExport(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := rules.Layers{}.Add(repoAllow(frontendRepo, "npm test *"))
+	if diff := cmp.Diff(want, rec.Exported, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("recorded rules (-want +got):\n%s", diff)
+	}
+}
+
+// A team export keeps the deny list in the company file only: repo files carry allow rules.
+func TestExportWithCompanyKeepsDenyOutOfRepoFiles(t *testing.T) {
+	st, cfg, reposDir, out := exportFixture(t)
+	passReplay(t, st, saveSet(t, st, suggestion("f1", repoAllow(frontendRepo, "npm test *"))))
+	res, err := Export(t.Context(), st, cfg, ExportOptions{Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out, IncludeCompany: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := readTree(t, res.Dir)
+	if strings.Contains(tree[frontendSettingsPath], `"deny"`) {
+		t.Errorf("team repo file carries a deny list:\n%s", tree[frontendSettingsPath])
+	}
+	if !strings.Contains(tree[companyOutPath], `"Bash(sudo *)"`) {
+		t.Errorf("company file lost the deny list:\n%s", tree[companyOutPath])
 	}
 }
 
@@ -245,7 +414,7 @@ func TestExportPutsTokenOnlyInCompanyFile(t *testing.T) {
 	writeFile(t, tokenFile, "dwp_secret_token\n")
 
 	res, err := Export(t.Context(), st, cfg, ExportOptions{
-		Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out, IngestTokenFile: tokenFile,
+		Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out, IngestTokenFile: tokenFile, IncludeCompany: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -290,7 +459,7 @@ func TestExportMasksCompanyEnvSecrets(t *testing.T) {
 			writeFile(t, company, `{"env": {"OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer `+oldToken+`",`+
 				`"HTTPS_PROXY": "http://ops:`+proxySecret+`@proxy.internal:3128"},`+
 				`"permissions": {"deny": ["Bash(sudo *)"]}}`+"\n")
-			opts := ExportOptions{Options: Options{ReposDir: reposDir, CompanyFile: company, Now: jobNow}, OutDir: out}
+			opts := ExportOptions{Options: Options{ReposDir: reposDir, CompanyFile: company, Now: jobNow}, OutDir: out, IncludeCompany: true}
 			if token != "" {
 				opts.IngestTokenFile = filepath.Join(t.TempDir(), "ingest-token")
 				writeFile(t, opts.IngestTokenFile, token+"\n")
@@ -332,7 +501,7 @@ func TestExportRejectsEmptyTokenFile(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "ingest-token")
 	writeFile(t, tokenFile, " \n")
 	_, err := Export(t.Context(), st, cfg, ExportOptions{
-		Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out, IngestTokenFile: tokenFile,
+		Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out, IngestTokenFile: tokenFile, IncludeCompany: true,
 	})
 	if !errors.Is(err, ErrEmptyIngestToken) {
 		t.Fatalf("err = %v, want ErrEmptyIngestToken", err)
@@ -383,7 +552,7 @@ func TestExportRefusesUnsafeInputFiles(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			st, cfg, reposDir, out := exportFixture(t)
 			passReplay(t, st, saveSet(t, st, suggestion("f1", repoAllow(frontendRepo, "npm test *"))))
-			opts := ExportOptions{Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out}
+			opts := ExportOptions{Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out, IncludeCompany: true}
 			setup(t, reposDir, &opts)
 			err := errWithin(t, func() error {
 				_, err := Export(t.Context(), st, cfg, opts)
@@ -478,7 +647,7 @@ func TestExportShortTokenDoesNotCorruptDiff(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "ingest-token")
 	writeFile(t, tokenFile, "dwp_a\n")
 	res, err := Export(t.Context(), st, cfg, ExportOptions{
-		Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out, IngestTokenFile: tokenFile,
+		Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out, IngestTokenFile: tokenFile, IncludeCompany: true,
 	})
 	if err != nil {
 		t.Fatal(err)

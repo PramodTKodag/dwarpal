@@ -73,6 +73,22 @@ func TestCompanySettingsWithoutTokenWarns(t *testing.T) {
 	}
 }
 
+// Every export, with or without the company file, ends its warnings with these two, and the
+// company file's own warnings end with them too.
+func TestAlwaysWarningsAreTheLastCompanyWarnings(t *testing.T) {
+	want := []string{warnNotSecurityBoundary, warnRepoRoot}
+	if diff := cmp.Diff(want, AlwaysWarnings()); diff != "" {
+		t.Errorf("AlwaysWarnings (-want +got):\n%s", diff)
+	}
+	_, warnings, err := CompanySettings(nil, rules.Set{}, nil, Telemetry{Endpoint: "https://d.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(warnings[len(warnings)-len(want):], want) {
+		t.Errorf("company warnings do not end with AlwaysWarnings: %q", warnings)
+	}
+}
+
 func TestCompanySettingsKeepsExistingHeaderWithoutToken(t *testing.T) {
 	existing := []byte(`{"env":{"OTEL_EXPORTER_OTLP_HEADERS":"Authorization=Bearer dwp_old"}}`)
 	got, warnings, err := CompanySettings(existing, rules.Set{}, nil, Telemetry{Endpoint: "https://d.example.test"})

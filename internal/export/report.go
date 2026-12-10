@@ -17,10 +17,11 @@ import (
 
 // RenderReport renders report.md: replay results, evidence per rule, deny-list conflicts,
 // drift, warnings and where to ship each file. It lists every suggestion in set; the caller
-// passes only the suggestions it wrote. Every rule, tool, repo, reason and warning string is
+// passes only the suggestions it wrote. includeCompany says whether the export wrote the company
+// file: without it, shipping covers only the repo files and the next run is dwarpal report. Every rule, tool, repo, reason and warning string is
 // escaped by safeText, so a hostile value cannot inject terminal control sequences, forge
 // report lines or reorder text with bidi runes.
-func RenderReport(set learn.SuggestionSet, rep replay.Report, warnings []string) []byte {
+func RenderReport(set learn.SuggestionSet, rep replay.Report, warnings []string, includeCompany bool) []byte {
 	var b bytes.Buffer
 	b.WriteString("# Dwarpal export report\n\n")
 	fmt.Fprintf(&b, "Suggestion set created %s.\n", set.CreatedAt.UTC().Format(time.RFC3339))
@@ -29,7 +30,7 @@ func RenderReport(set learn.SuggestionSet, rep replay.Report, warnings []string)
 	writeConflicts(&b, set.Conflicts)
 	writeDrift(&b, set.Drift)
 	writeWarnings(&b, warnings)
-	writeShipping(&b)
+	writeShipping(&b, includeCompany)
 	return b.Bytes()
 }
 
@@ -126,14 +127,23 @@ func writeWarnings(b *bytes.Buffer, warnings []string) {
 	}
 }
 
-func writeShipping(b *bytes.Buffer) {
+func writeShipping(b *bytes.Buffer, includeCompany bool) {
 	b.WriteString(`
 ## Shipping
 
 Review ` + "`diff.patch`" + ` first. Dwarpal never writes outside this export folder.
 
 - Repo files: copy each ` + "`repos/<host>/<owner>/<repo>/.claude/settings.json`" + ` into that repository and open a pull request.
-- Company file: deploy ` + "`company/managed-settings.json`" + ` through MDM to:
+`)
+	if !includeCompany {
+		b.WriteString(`
+## Running the next report
+
+Run ` + "`" + BinaryReportCommand + "`" + ` to build the next report.
+`)
+		return
+	}
+	b.WriteString(`- Company file: deploy ` + "`company/managed-settings.json`" + ` through MDM to:
   - macOS: ` + "`/Library/Application Support/ClaudeCode/managed-settings.json`" + `
   - Linux: ` + "`/etc/claude-code/managed-settings.json`" + `
   - Windows: ` + "`C:\\Program Files\\ClaudeCode\\managed-settings.json`" + `
@@ -146,6 +156,9 @@ Run ` + "`dwarpal suggest`" + ` and ` + "`dwarpal replay`" + ` first, then expor
 - Docker Compose: ` + "`" + ComposeExportCommand + "`" + `
 `)
 }
+
+// BinaryReportCommand is the solo run shown in a report without the company file.
+const BinaryReportCommand = "dwarpal report --repos ~/code --out ./dwarpal-out"
 
 // Example export invocations, shown in report.md and in the export command help.
 const (

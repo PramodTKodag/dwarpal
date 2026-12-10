@@ -25,7 +25,7 @@ func TestExportRefusesFIFOInputs(t *testing.T) {
 			passReplay(t, st, saveSet(t, st, suggestion("f1", repoAllow(frontendRepo, "npm test *"))))
 			fifo := filepath.Join(t.TempDir(), "fifo")
 			mkfifo(t, fifo)
-			opts := ExportOptions{Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out}
+			opts := ExportOptions{Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out, IncludeCompany: true}
 			setup(t, fifo, &opts)
 			err := errWithin(t, func() error {
 				_, err := Export(t.Context(), st, cfg, opts)
