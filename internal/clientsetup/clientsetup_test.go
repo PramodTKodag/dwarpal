@@ -1,0 +1,200 @@
+package clientsetup
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/PramodTKodag/dwarpal/internal/export"
+)
+
+var update = flag.Bool("update", false, "update golden files")
+
+const (
+	endpoint = "http://127.0.0.1:4318"
+	helper   = "'/opt/homebrew/bin/dwarpal' client token --config '/Users/a/Library/Application Support/dwarpal/dwarpal.yaml'"
+)
+
+func golden(t *testing.T, name string, got []byte) {
+	t.Helper()
+	path := filepath.Join("testdata", name)
+	if *update {
+		if err := os.WriteFile(path, got, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(string(want), string(got)); diff != "" {
+		t.Fatalf("%s (-want +got):\n%s", name, diff)
+	}
+}
+
+func TestNewPlanNewFile(t *testing.T) {
+	p, err := NewPlan(Input{Endpoint: endpoint, HelperCommand: helper})
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "new-file.json", p.New)
+	golden(t, "new-file.diff", []byte(p.Diff))
+	if strings.Contains(string(p.New), "OTEL_EXPORTER_OTLP_HEADERS") {
+		t.Fatal("the plan must not write the token header; the helper supplies it")
+	}
+}
+
+func TestNewPlanMergesAndMasks(t *testing.T) {
+	in, err := os.ReadFile(filepath.Join("testdata", "merge-input.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := NewPlan(Input{Existing: in, Endpoint: endpoint, HelperCommand: helper})
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "merge.json", p.New)
+	golden(t, "merge.diff", []byte(p.Diff))
+	if strings.Contains(p.Diff, "sk-ant-s3cret") {
+		t.Fatal("diff shows an env secret")
+	}
+	want := export.KeyChange{Key: "env.OTEL_EXPORTER_OTLP_ENDPOINT", Replaced: true}
+	if !containsChange(p.Changes, want) {
+		t.Fatalf("changes %+v lack %+v", p.Changes, want)
+	}
+}
+
+func containsChange(cs []export.KeyChange, want export.KeyChange) bool {
+	for _, c := range cs {
+		if c == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestNewPlanDiffShowsReformatting(t *testing.T) {
+	in := []byte(`{"model":"opus","env":{"ANTHROPIC_API_KEY":"sk-ant-s3cret"}}`) // one line on disk
+	p, err := NewPlan(Input{Existing: in, Endpoint: endpoint, HelperCommand: helper})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(p.Diff, `-{"model":"opus","env":{"ANTHROPIC_API_KEY":"***"}}`) {
+		t.Fatalf("diff hides that the one-line file is rewritten:\n%s", p.Diff)
+	}
+	if strings.Contains(p.Diff, "sk-ant-s3cret") {
+		t.Fatal("diff shows an env secret")
+	}
+}
+
+func TestNewPlanTouchesOnlyEnvAndHelper(t *testing.T) {
+	in, err := os.ReadFile(filepath.Join("testdata", "merge-input.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := NewPlan(Input{Existing: in, Endpoint: endpoint, HelperCommand: helper})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after map[string]any
+	if err := json.Unmarshal(in, &before); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(p.New, &after); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"env", HelperKey} {
+		delete(before, k)
+		delete(after, k)
+	}
+	if diff := cmp.Diff(before, after); diff != "" {
+		t.Fatalf("keys other than env and %s changed (-before +after):\n%s", HelperKey, diff)
+	}
+}
+
+func TestNewPlanIsIdempotent(t *testing.T) {
+	first, err := NewPlan(Input{Endpoint: endpoint, HelperCommand: helper})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := NewPlan(Input{Existing: first.New, Endpoint: endpoint, HelperCommand: helper})
+	if err != nil || len(second.Changes) != 0 || second.Diff != "" || string(second.New) != string(first.New) {
+		t.Fatalf("second plan: %+v, %v", second, err)
+	}
+}
+
+func TestNewPlanWarnsAboutOverrides(t *testing.T) {
+	in := []byte(`{"env":{"OTEL_EXPORTER_OTLP_HEADERS":"Authorization=Bearer old","OTEL_EXPORTER_OTLP_LOGS_ENDPOINT":"http://x"}}`)
+	p, err := NewPlan(Input{Existing: in, Endpoint: endpoint, HelperCommand: helper})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(p.Warnings, "\n")
+	for _, key := range []string{"OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"} {
+		if !strings.Contains(joined, key) {
+			t.Errorf("no warning names %s", key)
+		}
+	}
+	if strings.Contains(joined, "Bearer old") || strings.Contains(joined, "http://x") {
+		t.Error("warning shows a value")
+	}
+}
+
+func TestNewPlanRefuses(t *testing.T) {
+	if _, err := NewPlan(Input{Existing: []byte(`{"a":"s3cret",}`), Endpoint: endpoint, HelperCommand: helper}); !errors.Is(err, export.ErrInvalidSettings) || strings.Contains(err.Error(), "s3cret") {
+		t.Errorf("invalid JSON: %v", err)
+	}
+	if _, err := NewPlan(Input{HelperCommand: helper}); !errors.Is(err, export.ErrNoEndpoint) {
+		t.Errorf("no endpoint: %v", err)
+	}
+	if _, err := NewPlan(Input{Endpoint: endpoint}); !errors.Is(err, ErrNoHelperCommand) {
+		t.Errorf("no helper: %v", err)
+	}
+}
+
+func TestHeadersJSON(t *testing.T) {
+	const token = "dwp_abc-DEF_123"
+	got, err := HeadersJSON(token)
+	if err != nil || string(got) != `{"Authorization":"Bearer dwp_abc-DEF_123"}`+"\n" {
+		t.Fatalf("HeadersJSON = %q, %v", got, err)
+	}
+	if _, err := HeadersJSON(`dwp_a","X":"s3cret`); !errors.Is(err, export.ErrInvalidIngestToken) || strings.Contains(err.Error(), "s3cret") {
+		t.Fatalf("injection attempt: %v", err)
+	}
+}
+
+func TestHelperCommandQuotes(t *testing.T) {
+	got := HelperCommand("/Apps/my bin/dwarpal", "/Users/o'neil/dwarpal.yaml")
+	want := `'/Apps/my bin/dwarpal' client token --config '/Users/o'\''neil/dwarpal.yaml'`
+	if got != want {
+		t.Fatalf("HelperCommand = %s, want %s", got, want)
+	}
+}
+
+func FuzzNewPlan(f *testing.F) {
+	for _, seed := range []string{"", "{}", `{"env":{"A":"b"}}`, `{"env":[]}`, `{"a":1,}`, "\ufeff{}", `{"a":{"b":{"c":[1,{"d":null}]}}}`} {
+		f.Add([]byte(seed))
+	}
+	f.Fuzz(func(t *testing.T, existing []byte) {
+		p, err := NewPlan(Input{Existing: existing, Endpoint: endpoint, HelperCommand: helper})
+		if err != nil {
+			if !errors.Is(err, export.ErrInvalidSettings) {
+				t.Fatalf("unexpected error kind: %v", err)
+			}
+			return
+		}
+		if !json.Valid(p.New) {
+			t.Fatalf("plan produced invalid JSON: %q", p.New)
+		}
+		again, err := NewPlan(Input{Existing: p.New, Endpoint: endpoint, HelperCommand: helper})
+		if err != nil || len(again.Changes) != 0 {
+			t.Fatalf("not idempotent: %+v, %v", again.Changes, err)
+		}
+	})
+}

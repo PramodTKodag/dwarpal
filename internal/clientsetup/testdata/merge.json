@@ -1,0 +1,19 @@
+{
+  "model": "opus",
+  "env": {
+    "ANTHROPIC_API_KEY": "sk-ant-s3cret",
+    "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:4318",
+    "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+    "OTEL_LOGS_EXPORTER": "otlp",
+    "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
+    "OTEL_LOG_TOOL_DETAILS": "1",
+    "OTEL_METRICS_INCLUDE_REPOSITORY": "true"
+  },
+  "permissions": {
+    "allow": [
+      "Bash(make test)"
+    ]
+  },
+  "hooks": {},
+  "otelHeadersHelper": "'/opt/homebrew/bin/dwarpal' client token --config '/Users/a/Library/Application Support/dwarpal/dwarpal.yaml'"
+}

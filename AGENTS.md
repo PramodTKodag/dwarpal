@@ -19,7 +19,7 @@ Terms: `docs/glossary.md` (use them exactly).
 ## Hard rules (each is enforced by a test or lint; do not edit the guard)
 
 - Core packages are pure: no I/O, no `time.Now`, no randomness, no processes. Pass values in.
-  Core: `toolcall`, `bashcmd`, `rules`, `redact`, `repopath`, `denylist`, `learn`, `replay`, `export`.
+  Core: `toolcall`, `bashcmd`, `rules`, `redact`, `repopath`, `denylist`, `learn`, `replay`, `export`, `clientsetup`.
 - Effects live only in shell packages: `config`, `store`, `ingest`, `jobs`, `cmd/dwarpal`.
 - Import directions are fixed in `internal/archtest`. A new package must be added to its table
   by the owner. If archtest blocks you, stop and ask.
