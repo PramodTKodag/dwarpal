@@ -64,6 +64,8 @@ managed-settings drop-in and the learner `permission_mode` filter are separate s
 - `client undo` restores the backup.
 - `client token` is the helper Claude Code runs. It prints the header JSON from the token file.
   It refuses to read a file that is group or world readable.
+- `token rotate` also rewrites the token file when one exists in the per-user config directory,
+  so the helper never sends a stale token. It still prints the new token once.
 
 ### `doctor`
 
@@ -117,6 +119,8 @@ the command returns a clear "unsupported" error at runtime. The Windows release 
   database in `~/Library/Application Support/dwarpal/data/`.
 - Linux: config in `os.UserConfigDir()/dwarpal` (`~/.config/dwarpal`); database in
   `$XDG_DATA_HOME/dwarpal` or `~/.local/share/dwarpal`.
+- Windows is not a solo target. With no `--config` and no `DWARPAL_CONFIG`, the commands fail
+  with a clear "pass --config" error. The release still builds Windows.
 - `--data-dir` overrides the data directory. The token file is never inside `data_dir`, because
   `data_dir` is what gets backed up.
 - Directories 0700, files 0600. `store.Open` already refuses anything looser, so `init` must
