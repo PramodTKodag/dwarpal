@@ -281,7 +281,8 @@ func TestHelperCommandQuotes(t *testing.T) {
 }
 
 // fuzzSecrets lists the secret-looking strings in existing: env values other than the telemetry
-// variables, and the top-level command keys. A value is kept only when it occurs once in the
+// variables, the top-level command keys, statusLine.command and every hooks.<Event>[].hooks[].command.
+// A value is kept only when it occurs once in the
 // input and is not part of what the plan writes, so no diff line may legitimately show it.
 func fuzzSecrets(existing []byte, planned string) []string {
 	var doc struct {
@@ -304,6 +305,7 @@ func fuzzSecrets(existing []byte, planned string) []string {
 	for _, key := range []string{HelperKey, "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh"} {
 		candidates = append(candidates, top[key])
 	}
+	candidates = append(candidates, nestedCommands(top)...)
 	var secrets []string
 	for _, c := range candidates {
 		s, ok := c.(string)
@@ -314,12 +316,37 @@ func fuzzSecrets(existing []byte, planned string) []string {
 	return secrets
 }
 
+// nestedCommands returns the statusLine.command value and every hooks.<Event>[].hooks[].command
+// value of a decoded settings file; shapes that do not match contribute nothing.
+func nestedCommands(top map[string]any) []any {
+	var out []any
+	if statusLine, ok := top["statusLine"].(map[string]any); ok {
+		out = append(out, statusLine["command"])
+	}
+	events, _ := top["hooks"].(map[string]any)
+	for _, event := range events {
+		groups, _ := event.([]any)
+		for _, group := range groups {
+			groupObj, _ := group.(map[string]any)
+			handlers, _ := groupObj["hooks"].([]any)
+			for _, handler := range handlers {
+				handlerObj, _ := handler.(map[string]any)
+				out = append(out, handlerObj["command"])
+			}
+		}
+	}
+	return out
+}
+
 func FuzzNewPlan(f *testing.F) {
 	seeds := []string{
 		"", "{}", `{"env":{"A":"b"}}`, `{"env":[]}`, `{"a":1,}`, "\ufeff{}", `{"a":{"b":{"c":[1,{"d":null}]}}}`,
 		`{"env":{"API_KEY":"fuzz-secret-env","OTEL_LOGS_EXPORTER":"otlp"}}`,
 		`{"apiKeyHelper":"get-key fuzz-secret-api","otelHeadersHelper":"echo fuzz-secret-helper","env":{"X":"fuzz-secret-x"}}`,
-		settingsWithHelpers,
+		settingsWithHelpers, settingsWithNestedCommands,
+		`{"statusLine":{"type":"command","command":"fuzz-secret-status"}}`,
+		`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"fuzz-secret-hook"}]}]}}`,
+		`{"statusLine":{"\u0063ommand":"fuzz-secret-esc-status"},"hooks":{"E":[{"hooks":[{"\u0063ommand":"fuzz-secret-esc-hook"}]}]}}`,
 	}
 	for _, seed := range seeds {
 		f.Add([]byte(seed))
