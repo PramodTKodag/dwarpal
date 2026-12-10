@@ -140,11 +140,9 @@ func (g *globals) runClientUndo(stdin io.Reader, opts writeOptions) error {
 	if err != nil {
 		return fmt.Errorf("client undo: %w", err)
 	}
-	diff, err := restoreDiff(snap.data, restored)
-	if err != nil {
+	if err := g.showRestoreDiff(snap.data, restored); err != nil {
 		return fmt.Errorf("client undo: %w", err)
 	}
-	fmt.Fprint(g.stdout, diff)
 	if opts.dryRun {
 		return nil
 	}
@@ -172,15 +170,42 @@ func (g *globals) runClientUndo(stdin io.Reader, opts writeOptions) error {
 	return nil
 }
 
+// showRestoreDiff prints the restore diff, preceded by one notice line when the current file is not
+// valid JSON (the notice never carries the file's content).
+func (g *globals) showRestoreDiff(current, original []byte) error {
+	diff, currentReadable, err := restoreDiff(current, original)
+	if err != nil {
+		return err
+	}
+	if !currentReadable {
+		fmt.Fprintln(g.stdout, "notice: the current Claude Code settings file is not valid JSON, so it is not shown; "+
+			"restoring the original replaces it.")
+	}
+	fmt.Fprint(g.stdout, diff)
+	return nil
+}
+
 // restoreDiff is the masked diff from the current settings to the original. The original helper is
 // masked first: MaskedDiff shows the new side's helper, which on a restore is the user's own command
-// and may embed a credential.
-func restoreDiff(current, original []byte) (string, error) {
+// and may embed a credential. A current file that is not valid settings JSON cannot be masked, so it
+// is never shown: the diff is then the original as additions and currentReadable is false. An
+// original that is not valid is an error.
+func restoreDiff(current, original []byte) (diff string, currentReadable bool, err error) {
 	masked, err := export.MaskTopLevelRaw(original, clientsetup.HelperKey)
 	if err != nil {
-		return "", fmt.Errorf("mask original helper: %w", err)
+		return "", false, fmt.Errorf("mask original helper: %w", err)
 	}
-	return clientsetup.MaskedDiff(current, masked)
+	diff, err = clientsetup.MaskedDiff(current, masked)
+	if err == nil {
+		return diff, true, nil
+	}
+	if !errors.Is(err, export.ErrInvalidSettings) {
+		return "", false, err
+	}
+	if diff, err = clientsetup.MaskedDiff(nil, masked); err != nil { // the original is the invalid side
+		return "", false, err
+	}
+	return diff, false, nil
 }
 
 // runClientToken prints the header JSON. It needs only the config path, not a valid config,

@@ -335,3 +335,85 @@ func TestClientUndoMasksRestoredHelper(t *testing.T) {
 		t.Fatalf("undo restored %q", got)
 	}
 }
+
+// setupThenCorrupt runs client setup over original, then replaces the settings file with invalid
+// JSON that holds a secret, as a hand edit that broke the file would.
+func setupThenCorrupt(t *testing.T, original, corrupt string) (env map[string]string, path string) {
+	t.Helper()
+	env, _ = initedHome(t)
+	path = settingsPathIn(env)
+	if original != "" {
+		writeTestFile(t, path, original)
+	}
+	if r := runCLI(t, env, "client", "setup", "--yes"); r.err != nil {
+		t.Fatal(r.err)
+	}
+	writeTestFile(t, path, corrupt)
+	return env, path
+}
+
+const (
+	corruptSettings = `{"apiKeyHelper": "get-key s3cret-corrupt",}`
+	notValidNotice  = "not valid JSON"
+)
+
+func TestClientUndoRestoresOverInvalidCurrentSettings(t *testing.T) {
+	const original = `{"model":"opus","apiKeyHelper":"get-key s3cret-original"}`
+	env, path := setupThenCorrupt(t, original, corruptSettings)
+	r := runCLI(t, env, "client", "undo", "--yes")
+	if r.err != nil {
+		t.Fatalf("undo: %v\n%s", r.err, r.stderr)
+	}
+	if got, _ := os.ReadFile(path); string(got) != original {
+		t.Fatalf("undo restored %q, want the original", got)
+	}
+	if strings.Count(r.stdout, notValidNotice) != 1 {
+		t.Fatalf("want one notice that the current file is not valid JSON:\n%s", r.stdout)
+	}
+	if !strings.Contains(r.stdout, `+{"model":"opus","apiKeyHelper":"***"}`) {
+		t.Fatalf("diff does not show the restored file as additions, masked:\n%s", r.stdout)
+	}
+	for _, leaked := range []string{"s3cret-corrupt", "s3cret-original"} {
+		if strings.Contains(r.stdout+r.stderr, leaked) {
+			t.Fatalf("output leaks %q:\n%s%s", leaked, r.stdout, r.stderr)
+		}
+	}
+}
+
+func TestClientUndoDryRunOverInvalidCurrentSettingsWritesNothing(t *testing.T) {
+	env, path := setupThenCorrupt(t, `{"model":"opus"}`, corruptSettings)
+	r := runCLI(t, env, "client", "undo", "--dry-run")
+	if r.err != nil || !strings.Contains(r.stdout, notValidNotice) || strings.Contains(r.stdout, "s3cret-corrupt") {
+		t.Fatalf("dry-run: %v\n%s", r.err, r.stdout)
+	}
+	if got, _ := os.ReadFile(path); string(got) != corruptSettings {
+		t.Fatalf("dry-run changed the file: %q", got)
+	}
+}
+
+func TestClientUndoOverInvalidCurrentSettingsStillAsksFirst(t *testing.T) {
+	env, path := setupThenCorrupt(t, `{"model":"opus"}`, corruptSettings)
+	r := runCLI(t, env, "client", "undo") // stdin is not a terminal and there is no --yes
+	if !errors.Is(r.err, errConfirmationRequired) {
+		t.Fatalf("undo without --yes = %v, want errConfirmationRequired", r.err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != corruptSettings {
+		t.Fatalf("undo wrote before confirmation: %q", got)
+	}
+}
+
+func TestClientUndoRemovesCreatedFileEvenWhenInvalid(t *testing.T) {
+	env, path := setupThenCorrupt(t, "", corruptSettings)
+	r := runCLI(t, env, "client", "undo", "--yes")
+	if r.err != nil || !strings.Contains(r.stdout, notValidNotice) || strings.Contains(r.stdout, "s3cret-corrupt") {
+		t.Fatalf("undo: %v\n%s", r.err, r.stdout)
+	}
+	notExist(t, path, "settings file that did not exist before setup")
+}
+
+func TestClientUndoWithValidCurrentSettingsPrintsNoNotice(t *testing.T) {
+	env, _ := setupThenCorrupt(t, `{"model":"opus"}`, `{"model":"sonnet"}`)
+	if r := runCLI(t, env, "client", "undo", "--yes"); r.err != nil || strings.Contains(r.stdout, notValidNotice) {
+		t.Fatalf("undo: %v\n%s", r.err, r.stdout)
+	}
+}
