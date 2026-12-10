@@ -161,7 +161,7 @@ func TestPrivacyCanariesNeverPersistOrLeak(t *testing.T) {
 	f := newFixture(t)
 	var responses bytes.Buffer
 	for _, req := range canaryRequests(t) {
-		httpReq := httptest.NewRequest(http.MethodPost, req.target, bytes.NewReader(req.body))
+		httpReq := newLoopbackRequest(http.MethodPost, req.target, bytes.NewReader(req.body))
 		if req.token != "" {
 			httpReq.Header.Set("Authorization", "Bearer "+req.token)
 		}

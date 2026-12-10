@@ -337,6 +337,7 @@ func TestTokenIsNeverStoredInPlaintext(t *testing.T) {
 func ingestStatus(t *testing.T, h http.Handler, token string) int {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, ingest.LogsPath, strings.NewReader(""))
+	req.Host = "127.0.0.1:4318"
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -355,7 +356,7 @@ func TestRotateStopsTheOldTokenAtOnceWhileServing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = st.Close() }()
-	h := ingest.NewHandler(st, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h := ingest.NewHandler(config.Defaults(), st, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	if got := ingestStatus(t, h, first); got != http.StatusBadRequest {
 		t.Fatalf("created token: status %d, want 400 (authenticated, empty payload)", got)

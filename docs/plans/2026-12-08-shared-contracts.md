@@ -418,9 +418,11 @@ var ErrUnsupportedMediaType = errors.New("unsupported media type") // 415
 var ErrMalformed = errors.New("malformed otlp payload")           // 400
 var ErrTooLarge = errors.New("payload too large")                  // 413
 
-// NewHandler serves POST /v1/logs: bearer auth (constant-time vs store hash), decode, redact,
-// repopath.Resolve, store.UpsertCalls. Status: 200/400/401/405/413/415/503.
-func NewHandler(st *store.Store, r *redact.Redactor, logger *slog.Logger) http.Handler
+// NewHandler serves POST /v1/logs: Host check (421; hostname only; 127.0.0.1, localhost, ::1,
+// plus the public_url host with TLS), Origin check (any Origin → 403), bearer auth (constant-time
+// vs store hash), decode, redact, repopath.Resolve, store.UpsertCalls.
+// Status: 200/400/401/403/404/405/413/415/421/503.
+func NewHandler(cfg config.Config, st *store.Store, r *redact.Redactor, logger *slog.Logger) http.Handler
 
 // Serve runs the HTTPS server (or HTTP on loopback only) with timeouts until ctx is done,
 // plus the daily retention job. Graceful shutdown within 10s.

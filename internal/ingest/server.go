@@ -156,7 +156,7 @@ func prepare(ctx context.Context, ln net.Listener, cfg config.Config, st *store.
 	} else if err != nil {
 		return nil, false, fmt.Errorf("read ingest token: %w", err)
 	}
-	return newHTTPServer(NewHandler(st, r, logger), tlsCfg, logger), tlsCfg != nil, nil
+	return newHTTPServer(NewHandler(cfg, st, r, logger), tlsCfg, logger), tlsCfg != nil, nil
 }
 
 // tlsRequested reports whether any TLS file is configured. A half-set pair counts as requested, so

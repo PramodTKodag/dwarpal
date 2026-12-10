@@ -5,10 +5,13 @@ import (
 	"crypto/subtle"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
+	"github.com/PramodTKodag/dwarpal/internal/config"
 	"github.com/PramodTKodag/dwarpal/internal/redact"
 	"github.com/PramodTKodag/dwarpal/internal/repopath"
 	"github.com/PramodTKodag/dwarpal/internal/store"
@@ -47,21 +50,36 @@ type handler struct {
 	logger      *slog.Logger
 	now         func() time.Time
 	decodeSlots chan struct{}
+	// allowedHosts holds the lowercased hostnames a request may address.
+	allowedHosts map[string]bool
 }
 
 // NewHandler serves POST /v1/logs: bearer auth (constant-time against the stored hash), decode,
-// redact, repopath.Resolve, store.UpsertCalls. Status: 200/400/401/404/405/413/415/503.
+// redact, repopath.Resolve, store.UpsertCalls. Status: 200/400/401/403/404/405/413/415/421/503.
 // It also serves GET and HEAD /healthz without auth: 200 "ok" when the store answers a ping, else 503.
-// Authentication runs before the body is read, and at most maxConcurrentDecodes requests decode at once.
-func NewHandler(st *store.Store, r *redact.Redactor, logger *slog.Logger) http.Handler {
+// Every request first passes the Host check (421) and the Origin check (403), which stop browser
+// requests and DNS rebinding in every run mode. Authentication runs before the body is read, and
+// at most maxConcurrentDecodes requests decode at once.
+func NewHandler(cfg config.Config, st *store.Store, r *redact.Redactor, logger *slog.Logger) http.Handler {
 	return &handler{
 		store: st, redactor: r, logger: logger, now: time.Now,
-		decodeSlots: make(chan struct{}, maxConcurrentDecodes),
+		decodeSlots:  make(chan struct{}, maxConcurrentDecodes),
+		allowedHosts: allowedHosts(cfg),
 	}
 }
 
-// ServeHTTP routes on the exact path; the query string is never consulted.
+// ServeHTTP checks Host and Origin, then routes on the exact path; the query string is never consulted.
 func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if !h.allowedHosts[hostname(req.Host)] {
+		h.logger.Warn("request refused: host not allowed", slog.Int("status", http.StatusMisdirectedRequest))
+		writeStatus(w, http.StatusMisdirectedRequest)
+		return
+	}
+	if _, browser := req.Header["Origin"]; browser {
+		h.logger.Warn("request refused: browser origin", slog.Int("status", http.StatusForbidden))
+		writeStatus(w, http.StatusForbidden)
+		return
+	}
 	switch req.URL.Path {
 	case LogsPath:
 		h.ingest(w, req)
@@ -70,6 +88,30 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	default:
 		writeStatus(w, http.StatusNotFound)
 	}
+}
+
+// allowedHosts is the Host allowlist: the loopback names always, and with TLS the host of
+// public_url. Only the hostname counts: DNS rebinding needs an attacker-chosen name, so the
+// port adds nothing, and ignoring it keeps published container ports working.
+func allowedHosts(cfg config.Config) map[string]bool {
+	hosts := map[string]bool{"127.0.0.1": true, "localhost": true, "::1": true}
+	if tlsRequested(cfg) && cfg.PublicURL != "" {
+		if u, err := url.Parse(cfg.PublicURL); err == nil && u.Hostname() != "" {
+			hosts[strings.ToLower(u.Hostname())] = true
+		}
+	}
+	return hosts
+}
+
+// hostname returns the lowercased host of a Host header value, without port or IPv6 brackets.
+func hostname(hostHeader string) string {
+	host := hostHeader
+	if h, _, err := net.SplitHostPort(hostHeader); err == nil {
+		host = h
+	} else {
+		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	}
+	return strings.ToLower(host)
 }
 
 func (h *handler) health(w http.ResponseWriter, req *http.Request) {
