@@ -25,7 +25,7 @@ func newReportCmd(g *globals) *cobra.Command {
 		Use:   "report",
 		Short: "Suggest, replay and export in one step; exit 2 when replay fails",
 		Long: "Runs suggest, then replay, then export into --out, and prints the result and the diff.\n" +
-			"Replay is a mandatory gate: if it fails, report stops with exit code 2 and writes nothing.\n" +
+			"Replay is a mandatory gate: if it fails, report stops with exit code 2 and writes nothing into --out.\n" +
 			"Each step takes the job lock on its own; export replays the exact rules it writes again.\n" +
 			"The company file gets the ingest token from --ingest-token-file, else from ingest-token next to dwarpal.yaml.",
 		Args: cobra.NoArgs,
@@ -49,7 +49,7 @@ func newReportCmd(g *globals) *cobra.Command {
 				}
 			}
 			opts.Now = time.Now().UTC()
-			return runReport(cmd.Context(), cfg, opts, g.stdout, logger)
+			return runReport(cmd.Context(), cfg, opts, realReportSteps, g.stdout, logger)
 		},
 	}
 	f := cmd.Flags()
@@ -62,16 +62,25 @@ func newReportCmd(g *globals) *cobra.Command {
 	return cmd
 }
 
+// reportSteps are the three jobs report runs; tests swap them to prove the order and the gate.
+type reportSteps struct {
+	suggest func(context.Context, config.Config, jobs.Options, io.Writer, *slog.Logger) error
+	replay  func(context.Context, config.Config, jobs.Options, string, io.Writer, *slog.Logger) error
+	export  func(context.Context, config.Config, jobs.ExportOptions, io.Writer, *slog.Logger) (jobs.ExportResult, error)
+}
+
+var realReportSteps = reportSteps{suggest: runSuggest, replay: runReplay, export: runExport}
+
 // runReport runs the three jobs in order and stops at the first failure; a failed replay
-// returns an error wrapping errReplayFailed, which exits 2.
-func runReport(ctx context.Context, cfg config.Config, opts jobs.ExportOptions, stdout io.Writer, logger *slog.Logger) error {
-	if err := runSuggest(ctx, cfg, opts.Options, stdout, logger); err != nil {
+// returns an error wrapping errReplayFailed, which exits 2, and export never runs.
+func runReport(ctx context.Context, cfg config.Config, opts jobs.ExportOptions, steps reportSteps, stdout io.Writer, logger *slog.Logger) error {
+	if err := steps.suggest(ctx, cfg, opts.Options, stdout, logger); err != nil {
 		return fmt.Errorf("report: %w", err)
 	}
-	if err := runReplay(ctx, cfg, opts.Options, formatText, stdout, logger); err != nil {
+	if err := steps.replay(ctx, cfg, opts.Options, formatText, stdout, logger); err != nil {
 		return fmt.Errorf("report: %w", err)
 	}
-	res, err := runExport(ctx, cfg, opts, stdout, logger)
+	res, err := steps.export(ctx, cfg, opts, stdout, logger)
 	if err != nil {
 		return fmt.Errorf("report: %w", err)
 	}
