@@ -62,9 +62,9 @@ dwarpal doctor                    # server, token, settings and events in one ch
 dwarpal report --repos ~/code --out ./dwarpal-out
 ```
 
-Start `dwarpal serve` (or the service) before `claude`: events sent while it is down are dropped, not queued. `report` runs suggest, replay and export in one step; `~/code` is a folder whose immediate children are your git checkouts. Read `report.md` in the new `export-<timestamp>` folder first. The export is private, and its company file holds your ingest token, so never commit it.
+`dwarpal serve` keeps the terminal, so run `claude` and `doctor` in a second terminal while it runs, or use `dwarpal service install` to keep it running in the background (`doctor` fails its server check when nothing is serving). Start the server before `claude`: events sent while it is down are dropped, not queued. `client setup` without a terminal needs `--yes`. `report` runs suggest, replay and export in one step; `~/code` is a folder whose immediate children are your git checkouts. Read `report.md` in the new `export-<timestamp>` folder first. The export is private, and its company file holds your ingest token, so never commit it.
 
-> **Only approved pop-ups teach Dwarpal.** Auto mode and `--dangerously-skip-permissions` produce no approvals, so they teach nothing. `doctor` warns when that is all it has seen. `init` sets the solo thresholds: a command becomes a rule after you approve the same asking command 3 times.
+> **Only approved pop-ups teach Dwarpal.** Auto mode and `--dangerously-skip-permissions` produce no approvals, so they teach nothing. `doctor` warns when that is all it has seen. `init` sets the solo thresholds (`min_developers: 1`, `min_calls: 3`): a command becomes a suggestion once at least 3 approved calls generalize to it. If you rejected a matching call, it is suggested as `ask`, not `allow`.
 
 Where things live:
 
@@ -76,7 +76,7 @@ Where things live:
 `--config <path>` or `DWARPAL_CONFIG` selects another config file. Windows has no per-user default: pass one of them on every command, and `--data-dir` to `init`. `client setup` and `client undo` find `~/.claude` through `HOME`, and `service install` refuses on Windows.
 
 - **Port 4318 busy** (another OpenTelemetry collector)? Change `listen` in `dwarpal.yaml` (it must stay on `127.0.0.1`, `::1` or `localhost`), restart `dwarpal serve`, and run `dwarpal client setup` again; it updates the endpoint.
-- **Undo.** `dwarpal client undo` puts your settings file back as it was before the first `client setup`. The first write keeps your original `settings.json` as a `0600` copy in the config directory (it can hold secrets), so keep `--config` in a private directory, not in a repository. The copy is made with a hard link; on a filesystem without hard links `client setup` fails and writes nothing.
+- **Undo.** `dwarpal client undo` puts your settings file back as it was before the first `client setup`. The first write keeps your original `settings.json` as a `0600` copy in the config directory (it can hold secrets), so keep `--config` in a private directory, not in a repository. The copy is made with a hard link; on a filesystem without hard links `client setup` fails and does not change `settings.json`.
 - **After `dwarpal token rotate`**, restart Claude Code. A running session caches the headers helper's output (about 29 minutes by default), so it keeps sending the old token, and dwarpal refuses it (401), until you restart.
 - **After moving or upgrading the binary** (for example `brew upgrade dwarpal`), run `dwarpal client setup` and, if you use it, `dwarpal service install` again: both bake in the binary's path. `dwarpal doctor` warns when the settings point at another binary.
 - **A static `OTEL_EXPORTER_OTLP_HEADERS`** in the `env` of your settings can override the token header. `client setup` and `doctor` warn about it; remove it. They do not look at your shell environment, so unset it there too.
@@ -84,7 +84,7 @@ Where things live:
 
 ### Team server with Docker Compose
 
-Try it alone on your machine. A container is only reachable over TLS, so the first step makes a throwaway local CA and a `localhost` certificate (OpenSSL 3+; the `/usr/bin/openssl` on macOS is LibreSSL, so use Homebrew's OpenSSL 3 or replace `-noenc` with `-nodes`). The low `learn` thresholds let one developer produce rules; a real team keeps the defaults.
+This is the shared-server path: Dwarpal runs in a container behind TLS, and managed settings send every laptop's telemetry to it (see the [operator guide](docs/operations.md)). The steps below are a throwaway one-machine trial of that stack. A container is only reachable over TLS, so the first step makes a throwaway local CA and a `localhost` certificate (OpenSSL 3+; the `/usr/bin/openssl` on macOS is LibreSSL, so use Homebrew's OpenSSL 3 or replace `-noenc` with `-nodes`). The low `learn` thresholds are for this trial only: they let one developer produce rules, and a real team keeps the defaults.
 
 ```sh
 git clone --depth 1 --branch v0.1.0 https://github.com/PramodTKodag/dwarpal && cd dwarpal
