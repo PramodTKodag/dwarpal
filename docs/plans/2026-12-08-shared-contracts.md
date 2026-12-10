@@ -769,6 +769,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 | `client setup` | `--yes`, `--dry-run` |
 | `client undo` | `--yes`, `--dry-run` |
 | `client token` | — |
+| `doctor` | — |
 | `version` | — |
 
 **Tokens:** formatted `dwp_` + base64url(32 random bytes), printed once to stdout. `create` fails if a token exists; `rotate` replaces it.
