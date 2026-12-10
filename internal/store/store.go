@@ -181,8 +181,10 @@ func openDB(ctx context.Context, path, migrationDir string) (*sql.DB, error) {
 
 // OpenReadOnly opens an existing store for reading only. Unlike Open it creates no directory or
 // database and runs no migrations; the same private-mode checks apply. Writes fail (mode=ro,
-// query_only). A missing data dir or database returns an error matching fs.ErrNotExist. Its own
-// errors name the file, never the path.
+// query_only). A missing data dir or database returns an error matching fs.ErrNotExist. Errors
+// from the open steps name the file, never the path. The shared permission check is the
+// exception: its ErrInsecurePermissions error names the directory or file path, so callers must
+// not print it raw (doctor never does).
 func OpenReadOnly(ctx context.Context, dataDir string) (*Store, error) {
 	dataDir, err := filepath.Abs(dataDir)
 	if err != nil {
