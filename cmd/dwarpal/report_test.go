@@ -91,3 +91,14 @@ func TestReportWrapsStepErrorsAndStops(t *testing.T) {
 		}
 	}
 }
+
+func TestPrintExportDiffErrorHidesPath(t *testing.T) {
+	dir := t.TempDir() // holds no diff.patch
+	err := printExportDiff(io.Discard, dir)
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("err = %v, want the cause kept for errors.Is", err)
+	}
+	if strings.Contains(err.Error(), dir) {
+		t.Fatalf("error carries a path: %v", err)
+	}
+}

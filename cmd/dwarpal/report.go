@@ -82,7 +82,7 @@ func runReport(ctx context.Context, cfg config.Config, opts jobs.ExportOptions, 
 func printExportDiff(stdout io.Writer, dir string) error {
 	diff, err := os.ReadFile(filepath.Join(dir, "diff.patch")) //nolint:gosec // G304: the folder export just wrote
 	if err != nil {
-		return fmt.Errorf("report: read diff: %w", err)
+		return fmt.Errorf("report: %w", fileError("read", "diff.patch", err))
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "\nDiff of the files written (also in %s):\n", export.SafeText(filepath.Join(dir, "diff.patch")))
