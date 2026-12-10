@@ -353,7 +353,7 @@ func setupThenCorrupt(t *testing.T, original, corrupt string) (env map[string]st
 }
 
 const (
-	corruptSettings = `{"apiKeyHelper": "get-key s3cret-corrupt",}`
+	corruptSettings  = `{"apiKeyHelper": "get-key s3cret-corrupt",}`
 	unreadableNotice = "not one dwarpal can read"
 	replaceNotice    = "restoring the original will replace it"
 	removeNotice     = "undo will remove it"
