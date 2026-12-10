@@ -143,6 +143,7 @@ The exports now sit in `~/dwarpal-exports/export-<timestamp>/`, owned by you, st
   ```
 
   Earlier runs stay as they are. A run that fails removes its temporary `.tmp-*` folder, so it never leaves a partial export.
+  `dwarpal report` is the solo shortcut: it writes this folder without `company/` and without the warnings about the company file. `dwarpal report --company` writes the company file as `export` does.
 - To put the ingest token into the company file, mount it read-only and pass `--ingest-token-file`:
 
   ```sh
@@ -159,7 +160,7 @@ The exports now sit in `~/dwarpal-exports/export-<timestamp>/`, owned by you, st
   sudo chmod 0400 /root/dwarpal-ingest.token
   ```
 
-  Without `--ingest-token-file`, export warns that the company file has no `OTEL_EXPORTER_OTLP_HEADERS`. A solo setup does not need it: the client helper sends the token. `report` takes the same flag and never reads the per-user `ingest-token` file on its own.
+  Without `--ingest-token-file`, export warns that the company file has no `OTEL_EXPORTER_OTLP_HEADERS`. A solo setup does not need it: the client helper sends the token. `report --company` takes the same flag; `report` without `--company` writes no company file and refuses `--ingest-token-file`. Neither reads the per-user `ingest-token` file on its own.
 - If laptops already get a managed-settings file, pass the current one read-only with `--company-file` (for example `-v /srv/mdm/managed-settings.json:/run/dwarpal/managed-settings.json:ro … --company-file /run/dwarpal/managed-settings.json`), to `suggest` and `replay` too. Without it, export warns and generates the company file from scratch, and shipping it replaces your other managed settings. Export also warns when that file sets `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`, `_HEADERS` or `_PROTOCOL`, which override the endpoint Dwarpal writes; remove them.
 - Exit codes:
   - 0: ok.
