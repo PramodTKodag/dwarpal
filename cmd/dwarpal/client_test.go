@@ -354,7 +354,9 @@ func setupThenCorrupt(t *testing.T, original, corrupt string) (env map[string]st
 
 const (
 	corruptSettings = `{"apiKeyHelper": "get-key s3cret-corrupt",}`
-	notValidNotice  = "not valid JSON"
+	unreadableNotice = "not one dwarpal can read"
+	replaceNotice    = "restoring the original will replace it"
+	removeNotice     = "undo will remove it"
 )
 
 func TestClientUndoRestoresOverInvalidCurrentSettings(t *testing.T) {
@@ -367,8 +369,8 @@ func TestClientUndoRestoresOverInvalidCurrentSettings(t *testing.T) {
 	if got, _ := os.ReadFile(path); string(got) != original {
 		t.Fatalf("undo restored %q, want the original", got)
 	}
-	if strings.Count(r.stdout, notValidNotice) != 1 {
-		t.Fatalf("want one notice that the current file is not valid JSON:\n%s", r.stdout)
+	if strings.Count(r.stdout, unreadableNotice) != 1 || !strings.Contains(r.stdout, replaceNotice) {
+		t.Fatalf("want one notice that the current file is unreadable and will be replaced:\n%s", r.stdout)
 	}
 	if !strings.Contains(r.stdout, `+{"model":"opus","apiKeyHelper":"***"}`) {
 		t.Fatalf("diff does not show the restored file as additions, masked:\n%s", r.stdout)
@@ -383,7 +385,7 @@ func TestClientUndoRestoresOverInvalidCurrentSettings(t *testing.T) {
 func TestClientUndoDryRunOverInvalidCurrentSettingsWritesNothing(t *testing.T) {
 	env, path := setupThenCorrupt(t, `{"model":"opus"}`, corruptSettings)
 	r := runCLI(t, env, "client", "undo", "--dry-run")
-	if r.err != nil || !strings.Contains(r.stdout, notValidNotice) || strings.Contains(r.stdout, "s3cret-corrupt") {
+	if r.err != nil || !strings.Contains(r.stdout, unreadableNotice) || strings.Contains(r.stdout, "s3cret-corrupt") {
 		t.Fatalf("dry-run: %v\n%s", r.err, r.stdout)
 	}
 	if got, _ := os.ReadFile(path); string(got) != corruptSettings {
@@ -405,7 +407,8 @@ func TestClientUndoOverInvalidCurrentSettingsStillAsksFirst(t *testing.T) {
 func TestClientUndoRemovesCreatedFileEvenWhenInvalid(t *testing.T) {
 	env, path := setupThenCorrupt(t, "", corruptSettings)
 	r := runCLI(t, env, "client", "undo", "--yes")
-	if r.err != nil || !strings.Contains(r.stdout, notValidNotice) || strings.Contains(r.stdout, "s3cret-corrupt") {
+	if r.err != nil || !strings.Contains(r.stdout, unreadableNotice) || !strings.Contains(r.stdout, removeNotice) ||
+		strings.Contains(r.stdout, replaceNotice) || strings.Contains(r.stdout, "s3cret-corrupt") {
 		t.Fatalf("undo: %v\n%s", r.err, r.stdout)
 	}
 	notExist(t, path, "settings file that did not exist before setup")
@@ -413,7 +416,19 @@ func TestClientUndoRemovesCreatedFileEvenWhenInvalid(t *testing.T) {
 
 func TestClientUndoWithValidCurrentSettingsPrintsNoNotice(t *testing.T) {
 	env, _ := setupThenCorrupt(t, `{"model":"opus"}`, `{"model":"sonnet"}`)
-	if r := runCLI(t, env, "client", "undo", "--yes"); r.err != nil || strings.Contains(r.stdout, notValidNotice) {
+	if r := runCLI(t, env, "client", "undo", "--yes"); r.err != nil || strings.Contains(r.stdout, unreadableNotice) {
 		t.Fatalf("undo: %v\n%s", r.err, r.stdout)
+	}
+}
+
+// Valid JSON that Dwarpal cannot read as settings (a duplicate key) gets the same notice.
+func TestClientUndoNoticeCoversValidJSONThatIsNotReadableSettings(t *testing.T) {
+	env, path := setupThenCorrupt(t, `{"model":"opus"}`, `{"model":"s3cret-dup","model":"s3cret-dup2"}`)
+	r := runCLI(t, env, "client", "undo", "--yes")
+	if r.err != nil || !strings.Contains(r.stdout, unreadableNotice) || strings.Contains(r.stdout, "s3cret-dup") {
+		t.Fatalf("undo: %v\n%s", r.err, r.stdout)
+	}
+	if got, _ := os.ReadFile(path); string(got) != `{"model":"opus"}` {
+		t.Fatalf("undo restored %q", got)
 	}
 }

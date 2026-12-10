@@ -171,15 +171,19 @@ func (g *globals) runClientUndo(stdin io.Reader, opts writeOptions) error {
 }
 
 // showRestoreDiff prints the restore diff, preceded by one notice line when the current file is not
-// valid JSON (the notice never carries the file's content).
+// one dwarpal can read as settings (invalid JSON, a duplicate key, a non-object env). The notice
+// never carries the file's content. A nil original means setup created the file, so undo removes it.
 func (g *globals) showRestoreDiff(current, original []byte) error {
 	diff, currentReadable, err := restoreDiff(current, original)
 	if err != nil {
 		return err
 	}
 	if !currentReadable {
-		fmt.Fprintln(g.stdout, "notice: the current Claude Code settings file is not valid JSON, so it is not shown; "+
-			"restoring the original replaces it.")
+		outcome := "restoring the original will replace it"
+		if original == nil {
+			outcome = "undo will remove it"
+		}
+		fmt.Fprintf(g.stdout, "notice: the current Claude Code settings file is not one dwarpal can read, so it is not shown; %s.\n", outcome)
 	}
 	fmt.Fprint(g.stdout, diff)
 	return nil
