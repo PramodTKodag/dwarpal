@@ -22,7 +22,7 @@ var (
 	errTokenInsideDataDir  = errors.New("the token file would be inside data_dir, which gets backed up; choose another --data-dir")
 	errTokenMismatch       = errors.New("the ingest token file does not match the stored token; run dwarpal token rotate")
 	errTokenFileMissing    = errors.New("an ingest token exists but its file is missing; run dwarpal init --replace-token to issue a new one")
-	errConfigDataDirExists = errors.New("dwarpal.yaml already exists with another data_dir; pass --replace-config to rewrite it")
+	errConfigDataDirExists = errors.New("dwarpal.yaml already exists with another data_dir; run dwarpal init --replace-config to rewrite it")
 )
 
 type initOptions struct {

@@ -218,3 +218,18 @@ func TestWithinFailsClosedWhenPathsCannotBeRelated(t *testing.T) {
 		t.Fatal("within reported unrelated absolute paths as inside")
 	}
 }
+
+// setup has no --replace-config flag, so the hint names the command that has it.
+func TestInitAnotherDataDirHintNamesInitReplaceConfig(t *testing.T) {
+	env, _ := soloHome(t)
+	if r := runCLI(t, env, "init"); r.err != nil {
+		t.Fatal(r.err)
+	}
+	r := runCLI(t, env, "init", "--data-dir", filepath.Join(t.TempDir(), "elsewhere"))
+	if !errors.Is(r.err, errConfigDataDirExists) {
+		t.Fatalf("err = %v, want errConfigDataDirExists", r.err)
+	}
+	if want := "run dwarpal init --replace-config to rewrite it"; !strings.Contains(r.err.Error(), want) {
+		t.Fatalf("err = %q, want it to say %q", r.err, want)
+	}
+}
