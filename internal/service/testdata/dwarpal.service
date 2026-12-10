@@ -1,0 +1,10 @@
+[Unit]
+Description=Dwarpal telemetry receiver (loopback)
+Documentation=https://github.com/PramodTKodag/dwarpal
+
+[Service]
+ExecStart="/opt/my apps/dwarpal" serve --config "/home/a/.config/dwarpal/dwarpal 100%%.yaml"
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-12-08
+- Amended by: [0019](0019-solo-onboarding.md)
 
 ## Context
 

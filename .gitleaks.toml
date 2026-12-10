@@ -5,11 +5,14 @@ title = "dwarpal gitleaks config"
 useDefault = true
 
 # These paths hold synthetic fixtures for the redaction and privacy tests (fake tokens, keys and
-# credentials that the redactor must mask) and a doc copy of them. Nothing else is allowlisted.
+# credentials that the redactor must mask), synthetic ingest-token fixtures for the client setup
+# tests, and the plan docs that copy them. Nothing else is allowlisted.
 [[allowlists]]
-description = "synthetic redaction and privacy test fixtures, and the plan doc that copies them"
+description = "synthetic test fixtures (redaction, privacy, client setup), and the plan docs that copy them"
 paths = [
   '''^internal/redact/mask_test\.go$''',
   '''^internal/ingest/privacy_test\.go$''',
+  '''^internal/clientsetup/clientsetup_test\.go$''',
   '''^docs/plans/2026-12-08-plan-1-foundation-and-ingest\.md$''',
+  '''^docs/superpowers/plans/2026-12-09-solo-onboarding\.md$''',
 ]

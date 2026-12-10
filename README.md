@@ -26,7 +26,9 @@ Dwarpal never enforces anything itself and installs nothing on laptops: Claude C
 
 ## Install
 
-**Docker Compose** (recommended): clone this repo at a release tag and use its `compose.yaml`. See the [quick start](#quick-start) and the [operator guide](docs/operations.md#install-with-docker-compose-recommended), which pins the image by a verified digest. The image is `ghcr.io/pramodtkodag/dwarpal` (linux/amd64, linux/arm64).
+**Native binary** (one developer, this machine): Homebrew or a release archive, below. It runs on `127.0.0.1`; see [Quick start](#quick-start).
+
+**Docker Compose** (a shared team server): clone this repo at a release tag and use its `compose.yaml`. See the [operator guide](docs/operations.md#install-with-docker-compose), which pins the image by a verified digest. The image is `ghcr.io/pramodtkodag/dwarpal` (linux/amd64, linux/arm64).
 
 **Homebrew** (cask):
 
@@ -46,9 +48,43 @@ CGO_ENABLED=0 go install github.com/PramodTKodag/dwarpal/cmd/dwarpal@v0.1.0
 
 ## Quick start
 
-### With Docker Compose
+### Solo, native
 
-Try it alone on your machine. A container is only reachable over TLS, so the first step makes a throwaway local CA and a `localhost` certificate (OpenSSL 3+; the `/usr/bin/openssl` on macOS is LibreSSL, so use Homebrew's OpenSSL 3 or replace `-noenc` with `-nodes`). The low `learn` thresholds let one developer produce rules; a real team keeps the defaults.
+[Verify the download](#verification) first. Then, on macOS or Linux:
+
+```sh
+dwarpal init                      # config, ingest token and databases in your per-user directories
+dwarpal client setup              # shows a diff of ~/.claude/settings.json and asks first
+dwarpal serve                     # try it in the foreground; Ctrl-C stops it
+dwarpal service install           # optional: writes a LaunchAgent or systemd --user unit and prints the command that starts it
+claude --permission-mode default  # work as usual and approve pop-ups
+dwarpal doctor                    # server, token, settings and events in one check
+dwarpal report --repos ~/code --out ./dwarpal-out
+```
+
+`dwarpal serve` keeps the terminal, so run `claude` and `doctor` in a second terminal while it runs, or use `dwarpal service install` to keep it running in the background (`doctor` fails its server check when nothing is serving). Start the server before `claude`: events sent while it is down are dropped, not queued. `client setup` without a terminal needs `--yes`. `report` runs suggest, replay and export in one step; `~/code` is a folder whose immediate children are your git checkouts. Read `report.md` in the new `export-<timestamp>` folder first. The export is private, so never commit it. `report` does not put your per-user ingest token in it; the client helper sends the token. Pass `--ingest-token-file` only for a team export that needs the header in the company file.
+
+> **Only approved pop-ups teach Dwarpal.** Auto mode and `--dangerously-skip-permissions` produce no approvals, so they teach nothing. `doctor` warns when that is all it has seen. `init` sets the solo thresholds (`min_developers: 1`, `min_calls: 3`): a command becomes a suggestion once at least 3 approved calls generalize to it. If you rejected a matching call, it is suggested as `ask`, not `allow`.
+
+Where things live:
+
+| | macOS | Linux |
+|---|---|---|
+| Config and `ingest-token` | `~/Library/Application Support/dwarpal/` | `$XDG_CONFIG_HOME/dwarpal` or `~/.config/dwarpal` |
+| Databases (`data_dir`) | `~/Library/Application Support/dwarpal/data` | `$XDG_DATA_HOME/dwarpal` or `~/.local/share/dwarpal` |
+
+`--config <path>` or `DWARPAL_CONFIG` selects another config file. Windows has no per-user default: pass one of them on every command, and `--data-dir` to `init`. `client setup` and `client undo` find `~/.claude` through `HOME`, and `service install` refuses on Windows.
+
+- **Port 4318 busy** (another OpenTelemetry collector)? Change `listen` in `dwarpal.yaml` (it must stay on `127.0.0.1`, `::1` or `localhost`), restart `dwarpal serve`, and run `dwarpal client setup` again; it updates the endpoint.
+- **Undo.** `dwarpal client undo` puts your settings file back as it was before the first `client setup`. The first write keeps your original `settings.json` as a `0600` copy in the config directory (it can hold secrets), so keep `--config` in a private directory, not in a repository. The copy is made with a hard link; on a filesystem without hard links `client setup` fails and does not change `settings.json`.
+- **After `dwarpal token rotate`**, restart Claude Code. A running session caches the headers helper's output (about 29 minutes by default), so it keeps sending the old token, and dwarpal refuses it (401), until you restart.
+- **After moving or upgrading the binary** (for example `brew upgrade dwarpal`), run `dwarpal client setup` and, if you use it, `dwarpal service install` again: both bake in the binary's path. `dwarpal doctor` warns when the settings point at another binary.
+- **A static `OTEL_EXPORTER_OTLP_HEADERS`** in the `env` of your settings can override the token header. `client setup` and `doctor` warn about it; remove it. They do not look at your shell environment, so unset it there too.
+- **`doctor` changes nothing and writes no data.** While the server is stopped, SQLite may create its own `0600` `-wal` and `-shm` files next to the databases.
+
+### Team server with Docker Compose
+
+This is the shared-server path: Dwarpal runs in a container behind TLS, and managed settings send every laptop's telemetry to it (see the [operator guide](docs/operations.md)). The steps below are a throwaway one-machine trial of that stack. A container is only reachable over TLS, so the first step makes a throwaway local CA and a `localhost` certificate (OpenSSL 3+; the `/usr/bin/openssl` on macOS is LibreSSL, so use Homebrew's OpenSSL 3 or replace `-noenc` with `-nodes`). The low `learn` thresholds are for this trial only: they let one developer produce rules, and a real team keeps the defaults.
 
 ```sh
 git clone --depth 1 --branch v0.1.0 https://github.com/PramodTKodag/dwarpal && cd dwarpal
@@ -148,20 +184,6 @@ install -d -m 0700 ~/dwarpal-exports
 sudo sh -c 'mv ./dwarpal-out/export-* "$1"' sh ~/dwarpal-exports
 sudo chown -R "$(id -u):$(id -g)" ~/dwarpal-exports
 ```
-
-### Without Docker
-
-On loopback, Dwarpal allows plain HTTP, so the native binary needs no certificate:
-
-```sh
-mkdir dwarpal-demo && cd dwarpal-demo
-printf '%s\n' 'listen: "127.0.0.1:4318"' 'public_url: http://127.0.0.1:4318' 'data_dir: ./dwarpal-data' \
-  'learn:' '  min_developers: 1' '  min_calls: 3' > dwarpal.yaml
-dwarpal token create   # prints the ingest token once
-dwarpal serve
-```
-
-Point Claude Code at `http://127.0.0.1:4318` with the same variables as above (including the `printf` and `read -rs DWARPAL_TOKEN` lines), minus `NODE_EXTRA_CA_CERTS`, in a second terminal. Then, from the `dwarpal-demo` folder (it holds `dwarpal.yaml` and the relative `data_dir`, and `dwarpal-out` lands there), run `dwarpal suggest --repos ~/code`, `dwarpal replay --repos ~/code` and `dwarpal export --repos ~/code`.
 
 To run Dwarpal for a team, with an internal CA, MDM-managed settings and a design-partner checklist, see the [operator guide](docs/operations.md).
 

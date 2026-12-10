@@ -285,7 +285,7 @@ func TestServeShutdownIsBoundedWhenARequestHangs(t *testing.T) {
 	}
 	defer func() { _ = conn.Close() }()
 	// An authenticated request that promises a body and never sends it holds a decode slot.
-	partial := "POST " + LogsPath + " HTTP/1.1\r\nHost: dwarpal\r\nAuthorization: Bearer " + testToken +
+	partial := "POST " + LogsPath + " HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " + testToken +
 		"\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{"
 	if _, err := conn.Write([]byte(partial)); err != nil {
 		t.Fatal(err)

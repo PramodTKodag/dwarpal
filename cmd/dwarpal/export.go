@@ -53,7 +53,8 @@ func newExportCmd(g *globals) *cobra.Command {
 				return err
 			}
 			opts.Now = time.Now().UTC()
-			return runExport(cmd.Context(), cfg, opts, g.stdout, logger)
+			_, err = runExport(cmd.Context(), cfg, opts, g.stdout, logger)
+			return err
 		},
 	}
 	f := cmd.Flags()
@@ -68,13 +69,13 @@ func newExportCmd(g *globals) *cobra.Command {
 }
 
 // runExport opens the store, runs the export job and prints what it wrote, then its warnings,
-// to stdout. Warnings and file names are derived from calls and repo names, so every one is
-// escaped for the terminal; the log carries counts only. The store opens before the job takes
-// the lock, so migrations never run under it.
-func runExport(ctx context.Context, cfg config.Config, opts jobs.ExportOptions, stdout io.Writer, logger *slog.Logger) (err error) {
+// to stdout, and returns the result. Warnings and file names are derived from calls and repo
+// names, so every one is escaped for the terminal; the log carries counts only. The store opens
+// before the job takes the lock, so migrations never run under it.
+func runExport(ctx context.Context, cfg config.Config, opts jobs.ExportOptions, stdout io.Writer, logger *slog.Logger) (res jobs.ExportResult, err error) {
 	st, err := store.Open(ctx, cfg.DataDir)
 	if err != nil {
-		return err
+		return jobs.ExportResult{}, err
 	}
 	defer func() {
 		if closeErr := st.Close(); closeErr != nil {
@@ -82,21 +83,21 @@ func runExport(ctx context.Context, cfg config.Config, opts jobs.ExportOptions, 
 		}
 	}()
 
-	res, err := jobs.Export(ctx, st, cfg, opts)
+	res, err = jobs.Export(ctx, st, cfg, opts)
 	if err != nil {
-		return err
+		return jobs.ExportResult{}, err
 	}
 	logger.Info("export written", slog.Int("files", len(res.Files)), slog.Int("warnings", len(res.Warnings)))
 
 	for _, f := range res.Files {
 		if _, err := fmt.Fprintf(stdout, "wrote %s\n", filepath.Join(res.Dir, export.SafeText(filepath.FromSlash(f)))); err != nil {
-			return fmt.Errorf("write export output: %w", err)
+			return jobs.ExportResult{}, fmt.Errorf("write export output: %w", err)
 		}
 	}
 	for _, w := range res.Warnings {
 		if _, err := fmt.Fprintf(stdout, "warning: %s\n", export.SafeText(w)); err != nil {
-			return fmt.Errorf("write export output: %w", err)
+			return jobs.ExportResult{}, fmt.Errorf("write export output: %w", err)
 		}
 	}
-	return nil
+	return res, nil
 }

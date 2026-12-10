@@ -179,14 +179,83 @@ func openDB(ctx context.Context, path, migrationDir string) (*sql.DB, error) {
 	return db, nil
 }
 
-// dsn builds the SQLite URI for an absolute path. The path is escaped so that '?', '#' and '%'
-// in the data dir cannot change which file SQLite opens.
+// OpenReadOnly opens an existing store for reading only. Unlike Open it creates no directory or
+// database and runs no migrations; the same private-mode checks apply. Writes fail (mode=ro,
+// query_only). A missing data dir or database returns an error matching fs.ErrNotExist. Errors
+// from the open steps name the file, never the path. The shared permission check is the
+// exception: its ErrInsecurePermissions error names the directory or file path, so callers must
+// not print it raw (doctor never does).
+func OpenReadOnly(ctx context.Context, dataDir string) (*Store, error) {
+	dataDir, err := filepath.Abs(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("open store read-only: resolve data dir: %w", dropPath(err))
+	}
+	if err := checkPrivateDir(dataDir); err != nil {
+		return nil, fmt.Errorf("open store read-only: data dir: %w", dropPath(err))
+	}
+	events, err := openReadOnlyDB(ctx, filepath.Join(dataDir, eventsFile))
+	if err != nil {
+		return nil, fmt.Errorf("open store read-only: %w", err)
+	}
+	state, err := openReadOnlyDB(ctx, filepath.Join(dataDir, stateFile))
+	if err != nil {
+		_ = events.Close()
+		return nil, fmt.Errorf("open store read-only: %w", err)
+	}
+	return &Store{events: events, state: state}, nil
+}
+
+func openReadOnlyDB(ctx context.Context, path string) (*sql.DB, error) {
+	name := filepath.Base(path)
+	if err := checkPrivateFile(path); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, dropPath(err))
+	}
+	if err := checkSidecars(path); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, dropPath(err))
+	}
+	db, err := sql.Open("sqlite", readOnlyDSN(path))
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", name, err)
+	}
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open %s: %w", name, mapErr(err))
+	}
+	return db, nil
+}
+
+// dropPath replaces an *fs.PathError in err with its operation and cause, which removes the path
+// and keeps errors.Is(err, fs.ErrNotExist) working.
+func dropPath(err error) error {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+		return fmt.Errorf("%s: %w", pathErr.Op, pathErr.Err)
+	}
+	return err
+}
+
+// dsn builds the read-write SQLite URI for an absolute path.
 func dsn(path string) string {
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "journal_mode(WAL)")
 	q.Add("_pragma", "foreign_keys(1)")
 	q.Set("_txlock", "immediate")
+	return fileURI(path, q)
+}
+
+// readOnlyDSN builds a URI that SQLite opens read-only; query_only also refuses writes on the
+// connection. It sets no journal mode, since that is a write.
+func readOnlyDSN(path string) string {
+	q := url.Values{}
+	q.Set("mode", "ro")
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "query_only(1)")
+	return fileURI(path, q)
+}
+
+// fileURI escapes the path so that '?', '#' and '%' in the data dir cannot change which file
+// SQLite opens.
+func fileURI(path string, q url.Values) string {
 	slashed := filepath.ToSlash(path)
 	if !strings.HasPrefix(slashed, "/") {
 		slashed = "/" + slashed // Windows drive path: file:///C:/...

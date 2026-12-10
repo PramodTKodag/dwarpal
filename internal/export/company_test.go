@@ -62,7 +62,7 @@ func TestCompanySettingsWithoutTokenWarns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(got), envOTLPHeaders) {
+	if strings.Contains(string(got), EnvOTLPHeaders) {
 		t.Errorf("headers written without a token:\n%s", got)
 	}
 	if !slices.Contains(warnings, warnNoIngestToken) {
@@ -382,9 +382,61 @@ func TestMaskEnvSecretsRejectsWithoutEchoingValues(t *testing.T) {
 
 // Every telemetry variable except the headers one is public; a new one must be classified.
 func TestIsPublicEnvCoversTelemetryEnv(t *testing.T) {
-	for _, v := range telemetryEnv(Telemetry{Endpoint: "https://d", IngestToken: "dwp_x"}) {
-		if got, want := isPublicEnv(v.name), v.name != envOTLPHeaders; got != want {
-			t.Errorf("isPublicEnv(%s) = %v, want %v", v.name, got, want)
+	for _, v := range TelemetryEnv(Telemetry{Endpoint: "https://d", IngestToken: "dwp_x"}) {
+		if got, want := isPublicEnv(v.Name), v.Name != EnvOTLPHeaders; got != want {
+			t.Errorf("isPublicEnv(%s) = %v, want %v", v.Name, got, want)
+		}
+	}
+}
+
+func TestMaskEnvSecretsRawKeepsEveryOtherByte(t *testing.T) {
+	in := "{\"model\":\"opus\",\n\t\"env\": {\"API_KEY\" :  \"s3cret\", \"OTEL_LOGS_EXPORTER\":\"otlp\", \"N\": 3, \"O\": {\"k\": \"s3cret\"}},\n" +
+		"\t\"a\": {\"env\": {\"KEEP\": \"v\"}}}"
+	want := "{\"model\":\"opus\",\n\t\"env\": {\"API_KEY\" :  \"***\", \"OTEL_LOGS_EXPORTER\":\"otlp\", \"N\": \"***\", \"O\": \"***\"},\n" +
+		"\t\"a\": {\"env\": {\"KEEP\": \"v\"}}}"
+	got, err := MaskEnvSecretsRaw([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(want, string(got)); diff != "" {
+		t.Fatalf("masked (-want +got):\n%s", diff)
+	}
+}
+
+func TestMaskEnvSecretsRawRefusesLikeMaskEnvSecrets(t *testing.T) {
+	if got, err := MaskEnvSecretsRaw(nil); got != nil || err != nil {
+		t.Fatalf("MaskEnvSecretsRaw(nil) = %q, %v; want nil, nil", got, err)
+	}
+	for _, in := range []string{`{"env":"SECRET-VALUE"}`, `{"env":{"A":"SECRET-VALUE"`, `{"env":{"A":"SECRET-VALUE"}} x`} {
+		_, err := MaskEnvSecretsRaw([]byte(in))
+		if !errors.Is(err, ErrInvalidSettings) || strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("%q: err = %v, want ErrInvalidSettings without the value", in, err)
+		}
+	}
+}
+
+func TestMaskTopLevelRawMasksOnlyNamedTopLevelKeys(t *testing.T) {
+	in := "{\"apiKeyHelper\" :  \"get-key s3cret\",\n\t\"env\": {\"apiKeyHelper\": \"keep\"},\n" +
+		"\t\"otelHeadersHelper\": {\"nested\": [1, \"s3cret\"]}, \"model\": \"opus\"}"
+	want := "{\"apiKeyHelper\" :  \"***\",\n\t\"env\": {\"apiKeyHelper\": \"keep\"},\n" +
+		"\t\"otelHeadersHelper\": \"***\", \"model\": \"opus\"}"
+	got, err := MaskTopLevelRaw([]byte(in), "apiKeyHelper", "otelHeadersHelper", "absent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(want, string(got)); diff != "" {
+		t.Fatalf("masked (-want +got):\n%s", diff)
+	}
+}
+
+func TestMaskTopLevelRawRefusesLikeMaskEnvSecretsRaw(t *testing.T) {
+	if got, err := MaskTopLevelRaw(nil, "a"); got != nil || err != nil {
+		t.Fatalf("MaskTopLevelRaw(nil) = %q, %v; want nil, nil", got, err)
+	}
+	for _, in := range []string{`{"a":"SECRET-VALUE",}`, `{"a":"SECRET-VALUE"} x`, `["SECRET-VALUE"]`} {
+		_, err := MaskTopLevelRaw([]byte(in), "a")
+		if !errors.Is(err, ErrInvalidSettings) || strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("%q: err = %v, want ErrInvalidSettings without the value", in, err)
 		}
 	}
 }

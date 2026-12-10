@@ -4,21 +4,21 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"path/filepath"
+	"runtime"
 
 	"github.com/spf13/cobra"
 
 	"github.com/PramodTKodag/dwarpal/internal/config"
 )
 
-const (
-	defaultConfigPath = "dwarpal.yaml"
-	configEnv         = "DWARPAL_CONFIG"
-)
+const configEnv = "DWARPAL_CONFIG"
 
 // globals holds the persistent flags and the process environment shared by all commands.
 type globals struct {
 	configPath string
 	logLevel   string
+	goos       string // runtime.GOOS; a field so tests can resolve paths for another OS
 	getenv     func(string) string
 	stdout     io.Writer
 	stderr     io.Writer
@@ -26,7 +26,7 @@ type globals struct {
 }
 
 func newRootCmd(getenv func(string) string, stdin io.Reader, stdout, stderr io.Writer) *cobra.Command {
-	g := &globals{getenv: getenv, stdout: stdout, stderr: stderr}
+	g := &globals{goos: runtime.GOOS, getenv: getenv, stdout: stdout, stderr: stderr}
 	root := &cobra.Command{
 		Use:           "dwarpal",
 		Short:         "Learn least-privilege Claude Code permission rules from telemetry",
@@ -36,21 +36,35 @@ func newRootCmd(getenv func(string) string, stdin io.Reader, stdout, stderr io.W
 	root.SetIn(stdin)
 	root.SetOut(stdout)
 	root.SetErr(stderr)
-	root.PersistentFlags().StringVar(&g.configPath, "config", defaultConfigPath,
-		"path to dwarpal.yaml (env "+configEnv+")")
+	root.PersistentFlags().StringVar(&g.configPath, "config", "",
+		"path to dwarpal.yaml (env "+configEnv+"; default: dwarpal.yaml in the per-user config directory)")
 	root.PersistentFlags().StringVar(&g.logLevel, "log-level", "info", "debug, info, warn or error")
 	g.root = root
-	root.AddCommand(newServeCmd(g), newTokenCmd(g), newHealthcheckCmd(g), newSuggestCmd(g), newReplayCmd(g), newExportCmd(g), newVersionCmd(g))
+	root.AddCommand(newInitCmd(g), newServeCmd(g), newTokenCmd(g), newHealthcheckCmd(g), newSuggestCmd(g), newReplayCmd(g), newExportCmd(g), newReportCmd(g), newClientCmd(g), newDoctorCmd(g), newServiceCmd(g), newVersionCmd(g))
 	return root
 }
 
-// loadConfig resolves the config path (flag, then DWARPAL_CONFIG, then default) and loads it.
+// configFile resolves the config path: --config, then DWARPAL_CONFIG, then dwarpal.yaml in the
+// per-user config directory. Windows has no per-user default, so there it needs one of the first two.
+func (g *globals) configFile() (string, error) {
+	if g.root.PersistentFlags().Changed("config") {
+		return g.configPath, nil
+	}
+	if env := g.getenv(configEnv); env != "" {
+		return env, nil
+	}
+	dirs, err := config.ResolveUserDirs(g.goos, g.getenv)
+	if err != nil {
+		return "", fmt.Errorf("config path: pass --config or set %s: %w", configEnv, err)
+	}
+	return filepath.Join(dirs.Config, config.ConfigFileName), nil
+}
+
+// loadConfig loads the config at configFile.
 func (g *globals) loadConfig() (config.Config, error) {
-	path := g.configPath
-	if !g.root.PersistentFlags().Changed("config") {
-		if env := g.getenv(configEnv); env != "" {
-			path = env
-		}
+	path, err := g.configFile()
+	if err != nil {
+		return config.Config{}, err
 	}
 	return config.Load(path)
 }

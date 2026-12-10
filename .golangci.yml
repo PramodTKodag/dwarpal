@@ -67,7 +67,7 @@ linters:
     presets:
       - std-error-handling
     rules:
-      - path: ^(internal/(config|store|ingest|jobs|archtest)|cmd/dwarpal)/
+      - path: ^(internal/(config|store|ingest|jobs|service|archtest)|cmd/dwarpal)/
         linters:
           - forbidigo
         text: \[core\]

@@ -2,6 +2,7 @@ package export
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -24,8 +25,10 @@ var ErrNoEndpoint = errors.New("telemetry endpoint is empty; set public_url in t
 // characters is accepted, so the token cannot add entries to the OTLP headers list.
 var ErrInvalidIngestToken = errors.New("ingest token must be dwp_ followed by letters, digits, '-' or '_'")
 
+// EnvOTLPHeaders is the static OTLP headers variable; it carries the ingest token.
+const EnvOTLPHeaders = "OTEL_EXPORTER_OTLP_HEADERS"
+
 const (
-	envOTLPHeaders  = "OTEL_EXPORTER_OTLP_HEADERS"
 	ingestTokenHead = "dwp_"
 	managedOnlyKey  = "allowManagedPermissionRulesOnly"
 )
@@ -35,9 +38,9 @@ const (
 	warnManagedOnly = "The existing company file sets allowManagedPermissionRulesOnly, so Claude Code " +
 		"ignores every rule in repo .claude/settings.json files. Dwarpal kept the setting; remove it " +
 		"if repo rules should apply."
-	warnNoIngestToken = "No ingest token was given, so the company file has no " + envOTLPHeaders +
-		". Add " + envOTLPHeaders + "=Authorization=Bearer <token> before deploying, or re-run " +
-		"export with --ingest-token-file."
+	warnNoIngestToken = "No ingest token was given, so the company file has no " + EnvOTLPHeaders +
+		". A solo setup does not need it: the client helper sends the token. For a team export, add " +
+		EnvOTLPHeaders + "=Authorization=Bearer <token> before deploying, or re-run with --ingest-token-file."
 	warnServerManaged = "Server-managed settings outrank MDM and file-based managed settings. Where " +
 		"server-managed settings are in use, Claude Code ignores this file; ship the same content " +
 		"through the channel already in use."
@@ -55,7 +58,8 @@ var logsOverrideKeys = []string{
 	"OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
 }
 
-type envVar struct{ name, value string }
+// EnvVar is one settings key and its string value.
+type EnvVar struct{ Name, Value string }
 
 // CompanySettings merges floor + deny into existing managed settings and sets the telemetry env.
 // Returns ErrManagedOnly-style warning text if existing sets allowManagedPermissionRulesOnly.
@@ -91,16 +95,16 @@ func validateTelemetry(t Telemetry) error {
 	if t.Endpoint == "" {
 		return ErrNoEndpoint
 	}
-	if t.IngestToken != "" && !validIngestToken(t.IngestToken) {
+	if t.IngestToken != "" && !ValidIngestToken(t.IngestToken) {
 		return ErrInvalidIngestToken
 	}
 	return nil
 }
 
-// validIngestToken accepts "dwp_" followed by base64url characters, the form token create
+// ValidIngestToken accepts "dwp_" followed by base64url characters, the form token create
 // prints. Anything else (whitespace, ',', '=', control or non-ASCII runes) could corrupt or
 // extend the OTLP headers list.
-func validIngestToken(token string) bool {
+func ValidIngestToken(token string) bool {
 	body, ok := strings.CutPrefix(token, ingestTokenHead)
 	return ok && body != "" && !strings.ContainsFunc(body, func(r rune) bool { return !isBase64URLRune(r) })
 }
@@ -138,29 +142,26 @@ func setTelemetryEnv(root *object, t Telemetry) ([]string, error) {
 		return nil, err
 	}
 	var warnings []string
-	for _, v := range telemetryEnv(t) {
-		if old, ok := env.get(v.name); ok && old != v.value {
+	for _, c := range setStrings(env, TelemetryEnv(t)) {
+		if c.Replaced {
 			warnings = append(warnings, fmt.Sprintf(
-				"The existing company file set %s to a different value; Dwarpal replaced it.", v.name))
+				"The existing company file set %s to a different value; Dwarpal replaced it.", c.Key))
 		}
-		env.set(v.name, v.value)
 	}
 	root.set("env", env)
-	for _, key := range logsOverrideKeys {
-		if _, ok := env.get(key); ok {
-			warnings = append(warnings, fmt.Sprintf("The existing company file sets %s, which overrides "+
-				"the setting Dwarpal writes; remove it or telemetry will not reach Dwarpal.", key))
-		}
+	for _, key := range presentKeys(env, logsOverrideKeys) {
+		warnings = append(warnings, fmt.Sprintf("The existing company file sets %s, which overrides "+
+			"the setting Dwarpal writes; remove it or telemetry will not reach Dwarpal.", key))
 	}
-	if _, ok := env.get(envOTLPHeaders); !ok {
+	if _, ok := env.get(EnvOTLPHeaders); !ok {
 		warnings = append(warnings, warnNoIngestToken)
 	}
 	return warnings, nil
 }
 
-// telemetryEnv lists the variables Claude Code needs to send tool-call events, in output order.
-func telemetryEnv(t Telemetry) []envVar {
-	vars := []envVar{
+// TelemetryEnv lists the variables Claude Code needs to send tool-call events, in output order.
+func TelemetryEnv(t Telemetry) []EnvVar {
+	vars := []EnvVar{
 		{"CLAUDE_CODE_ENABLE_TELEMETRY", "1"},
 		{"OTEL_LOGS_EXPORTER", "otlp"},
 		{"OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"},
@@ -169,7 +170,7 @@ func telemetryEnv(t Telemetry) []envVar {
 		{"OTEL_METRICS_INCLUDE_REPOSITORY", "true"},
 	}
 	if t.IngestToken != "" {
-		vars = append(vars, envVar{envOTLPHeaders, "Authorization=Bearer " + t.IngestToken})
+		vars = append(vars, EnvVar{EnvOTLPHeaders, "Authorization=Bearer " + t.IngestToken})
 	}
 	return vars
 }
@@ -209,7 +210,7 @@ func MaskEnvSecrets(settings []byte) ([]byte, error) {
 }
 
 // isPublicEnv reports whether name is a telemetry variable whose value is not a secret: every
-// variable telemetryEnv writes except OTEL_EXPORTER_OTLP_HEADERS, which carries the token.
+// variable TelemetryEnv writes except OTEL_EXPORTER_OTLP_HEADERS, which carries the token.
 func isPublicEnv(name string) bool {
 	switch name {
 	case "CLAUDE_CODE_ENABLE_TELEMETRY", "OTEL_LOGS_EXPORTER", "OTEL_EXPORTER_OTLP_PROTOCOL",
@@ -217,4 +218,127 @@ func isPublicEnv(name string) bool {
 		return true
 	}
 	return false
+}
+
+// MaskEnvSecretsRaw is MaskEnvSecrets without re-encoding: each secret value under the top-level
+// env is replaced by "***" where it stands and every other byte is kept, so a diff against it
+// shows every change a rewrite makes on disk. nil or JSON-whitespace-only input is returned as
+// is. Errors never carry a value.
+func MaskEnvSecretsRaw(settings []byte) ([]byte, error) {
+	if len(bytes.Trim(settings, jsonWhitespace)) == 0 {
+		return settings, nil
+	}
+	root, err := parseObject(settings) // one parser decides what is valid
+	if err != nil {
+		return nil, fmt.Errorf("mask env: %w", err)
+	}
+	if _, err := childObject(root, "env"); err != nil {
+		return nil, fmt.Errorf("mask env: %w", err)
+	}
+	spans, err := secretEnvSpans(settings)
+	if err != nil {
+		return nil, fmt.Errorf("mask env: %w", err)
+	}
+	return maskSpans(settings, spans), nil
+}
+
+// MaskTopLevelRaw replaces, in place, the value of each named top-level key with "***" and keeps
+// every other byte, whatever type the value has. Callers use it for keys that hold a command or
+// credential. nil or JSON-whitespace-only input is returned as is. Errors never carry a value.
+func MaskTopLevelRaw(settings []byte, keys ...string) ([]byte, error) {
+	if len(bytes.Trim(settings, jsonWhitespace)) == 0 {
+		return settings, nil
+	}
+	if _, err := parseObject(settings); err != nil { // one parser decides what is valid
+		return nil, fmt.Errorf("mask top-level keys: %w", err)
+	}
+	spans, err := topLevelValueSpans(settings, keys)
+	if err != nil {
+		return nil, fmt.Errorf("mask top-level keys: %w", err)
+	}
+	return maskSpans(settings, spans), nil
+}
+
+// maskSpans replaces each byte range of settings, in order, with the masked value.
+func maskSpans(settings []byte, spans [][2]int) []byte {
+	out := make([]byte, 0, len(settings))
+	last := 0
+	for _, sp := range spans {
+		out = append(out, settings[last:sp[0]]...)
+		out = append(out, `"`+maskedValue+`"`...)
+		last = sp[1]
+	}
+	return append(out, settings[last:]...)
+}
+
+// topLevelValueSpans returns the byte ranges [start, end) of the top-level values whose key is in
+// keys. data has passed parseObject, so it is one object without duplicate keys.
+func topLevelValueSpans(data []byte, keys []string) ([][2]int, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if _, err := dec.Token(); err != nil { // '{'
+		return nil, syntaxError(dec)
+	}
+	var spans [][2]int
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, syntaxError(dec)
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, syntaxError(dec)
+		}
+		if key, _ := keyTok.(string); slices.Contains(keys, key) {
+			end := int(dec.InputOffset())
+			spans = append(spans, [2]int{end - len(value), end})
+		}
+	}
+	return spans, nil
+}
+
+// secretEnvSpans returns the byte ranges [start, end) of the top-level env values isPublicEnv
+// does not name. data has passed parseObject, so env, if present, is an object.
+func secretEnvSpans(data []byte) ([][2]int, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if _, err := dec.Token(); err != nil { // '{'
+		return nil, syntaxError(dec)
+	}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return nil, syntaxError(dec)
+		}
+		if key == "env" {
+			return envValueSpans(dec)
+		}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return nil, syntaxError(dec)
+		}
+	}
+	return nil, nil
+}
+
+// envValueSpans reads the env object at dec. A decoded RawMessage holds the value's exact bytes
+// and InputOffset then points just past them, so the span is [offset-len, offset).
+func envValueSpans(dec *json.Decoder) ([][2]int, error) {
+	if _, err := dec.Token(); err != nil { // '{'
+		return nil, syntaxError(dec)
+	}
+	var spans [][2]int
+	for dec.More() {
+		nameTok, err := dec.Token()
+		if err != nil {
+			return nil, syntaxError(dec)
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, syntaxError(dec)
+		}
+		if name, _ := nameTok.(string); !isPublicEnv(name) {
+			end := int(dec.InputOffset())
+			spans = append(spans, [2]int{end - len(value), end})
+		}
+	}
+	return spans, nil
 }

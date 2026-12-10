@@ -27,6 +27,7 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	want := Defaults()
 	want.Listen = "127.0.0.1:4318"
 	want.DataDir = "/var/lib/dwarpal"
+	want.PublicURL = "http://127.0.0.1:4318"
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Fatalf("Load mismatch (-want +got):\n%s", diff)
 	}
@@ -231,5 +232,89 @@ func TestValidateErrorsNeverEchoPublicURL(t *testing.T) {
 		if strings.Contains(err.Error(), "s3cret") {
 			t.Fatalf("Validate error leaks credentials: %v", err)
 		}
+	}
+}
+
+func TestDefaultsBoot(t *testing.T) {
+	c := Defaults()
+	if c.Listen != "127.0.0.1:4318" {
+		t.Fatalf("default listen = %q, want 127.0.0.1:4318", c.Listen)
+	}
+	c.DataDir = "/var/lib/dwarpal"
+	if err := c.Validate(); err != nil {
+		t.Fatalf("a default config must validate: %v", err)
+	}
+}
+
+func TestLoadDerivesPublicURLOnPlainLoopback(t *testing.T) {
+	tests := []struct{ name, listen, want string }{
+		{"default listen", "", "http://127.0.0.1:4318"},
+		{"ipv4", "127.0.0.1:9000", "http://127.0.0.1:9000"},
+		{"localhost is bound as 127.0.0.1", "localhost:4318", "http://127.0.0.1:4318"},
+		{"ipv6", "[::1]:4318", "http://[::1]:4318"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := "data_dir: /var/lib/dwarpal\n"
+			if tt.listen != "" {
+				body += "listen: \"" + tt.listen + "\"\n"
+			}
+			got, err := Load(writeConfig(t, body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.PublicURL != tt.want {
+				t.Fatalf("PublicURL = %q, want %q", got.PublicURL, tt.want)
+			}
+		})
+	}
+}
+
+func TestLoadDerivesNothingForPortZero(t *testing.T) {
+	got, err := Load(writeConfig(t, "listen: 127.0.0.1:0\ndata_dir: /d\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PublicURL != "" {
+		t.Fatalf("PublicURL = %q, want empty: port 0 is chosen at bind time", got.PublicURL)
+	}
+}
+
+func TestLoadKeepsExplicitPublicURL(t *testing.T) {
+	got, err := Load(writeConfig(t, "listen: 127.0.0.1:4318\npublic_url: http://localhost:4318\ndata_dir: /d\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PublicURL != "http://localhost:4318" {
+		t.Fatalf("PublicURL = %q, want the configured value", got.PublicURL)
+	}
+}
+
+func TestLoadNeverDerivesPublicURLWithTLS(t *testing.T) {
+	got, err := Load(writeConfig(t, "listen: \":8443\"\ntls:\n  cert_file: /c\n  key_file: /k\ndata_dir: /d\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PublicURL != "" {
+		t.Fatalf("PublicURL = %q, want empty: a TLS server names itself", got.PublicURL)
+	}
+}
+
+func TestSoloYAMLLoadsAsSoloConfig(t *testing.T) {
+	dataDir := "/Users/a b/Library/Application Support/dwarpal/data: #x"
+	raw, err := SoloYAML(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(writeConfig(t, string(raw)))
+	if err != nil {
+		t.Fatalf("Load(SoloYAML): %v", err)
+	}
+	if cfg.Listen != "127.0.0.1:4318" || cfg.DataDir != dataDir || cfg.Learn.MinDevelopers != 1 || cfg.Learn.MinCalls != 3 ||
+		cfg.TLS != (TLS{}) || cfg.PublicURL != "http://127.0.0.1:4318" {
+		t.Fatalf("solo config = %+v", cfg)
+	}
+	if d := Defaults(); d.Learn.MinDevelopers != 3 || d.Learn.MinCalls != 10 {
+		t.Fatal("built-in thresholds must stay strict")
 	}
 }

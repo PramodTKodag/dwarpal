@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -332,5 +334,46 @@ func TestMapErrMapsLockContentionToErrBusy(t *testing.T) {
 	}
 	if got := mapErr(errors.New("other")); errors.Is(got, ErrBusy) {
 		t.Fatal("mapErr turned a non-SQLite error into ErrBusy")
+	}
+}
+
+func TestOpenReadOnlyReadsAndRefusesWrites(t *testing.T) {
+	ctx := context.Background()
+	st, dir := openTestStore(t)
+	want := [32]byte{1, 2, 3}
+	if err := st.CreateIngestTokenHash(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := OpenReadOnly(ctx, dir)
+	if err != nil {
+		t.Fatalf("OpenReadOnly: %v", err)
+	}
+	t.Cleanup(func() { _ = ro.Close() })
+	if got, err := ro.IngestTokenHash(ctx); err != nil || got != want {
+		t.Fatalf("IngestTokenHash = %x, %v", got, err)
+	}
+	if _, err := ro.state.ExecContext(ctx, "CREATE TABLE doctor_probe(a)"); err == nil {
+		t.Fatal("read-only store accepted a write")
+	}
+}
+
+func TestOpenReadOnlyNeedsAnExistingStore(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "data")
+	_, err := OpenReadOnly(ctx, dir)
+	if !errors.Is(err, fs.ErrNotExist) || strings.Contains(err.Error(), dir) {
+		t.Fatalf("missing dir: err = %v, want fs.ErrNotExist without the path", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("OpenReadOnly created the data dir")
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenReadOnly(ctx, dir); !errors.Is(err, fs.ErrNotExist) || strings.Contains(err.Error(), dir) {
+		t.Fatalf("missing databases: err = %v, want fs.ErrNotExist without the path", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, eventsFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("OpenReadOnly created events.db")
 	}
 }

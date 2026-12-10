@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/PramodTKodag/dwarpal/internal/config"
 	"github.com/PramodTKodag/dwarpal/internal/redact"
 	"github.com/PramodTKodag/dwarpal/internal/store"
 	"github.com/PramodTKodag/dwarpal/internal/toolcall"
@@ -40,6 +41,13 @@ func newFixture(t *testing.T) *fixture {
 // newFixtureWithoutToken is a handler over a store where no ingest token was ever created.
 func newFixtureWithoutToken(t *testing.T) *fixture {
 	t.Helper()
+	return newFixtureFor(t, config.Defaults())
+}
+
+// newFixtureFor is a handler built from cfg over a store with no ingest token. Callers that
+// need the token create it, as newFixture does.
+func newFixtureFor(t *testing.T, cfg config.Config) *fixture {
+	t.Helper()
 	ctx := context.Background()
 	dataDir := filepath.Join(t.TempDir(), "data")
 	st, err := store.Open(ctx, dataDir)
@@ -57,12 +65,20 @@ func newFixtureWithoutToken(t *testing.T) *fixture {
 	}
 	logs := &bytes.Buffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	return &fixture{store: st, dataDir: dataDir, handler: NewHandler(st, r, logger), logs: logs, redactor: r}
+	return &fixture{store: st, dataDir: dataDir, handler: NewHandler(cfg, st, r, logger), logs: logs, redactor: r}
+}
+
+// newLoopbackRequest is httptest.NewRequest with the Host a local exporter sends. httptest's
+// default Host, example.com, is refused with 421.
+func newLoopbackRequest(method, target string, body io.Reader) *http.Request {
+	req := httptest.NewRequest(method, target, body)
+	req.Host = "127.0.0.1:4318"
+	return req
 }
 
 func (f *fixture) post(t *testing.T, token, contentType string, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, LogsPath, bytes.NewReader(body))
+	req := newLoopbackRequest(http.MethodPost, LogsPath, bytes.NewReader(body))
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -153,7 +169,7 @@ func TestHandlerStatuses(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(tt.method, LogsPath, bytes.NewReader(tt.body))
+			req := newLoopbackRequest(tt.method, LogsPath, bytes.NewReader(tt.body))
 			if tt.token != "" {
 				req.Header.Set("Authorization", "Bearer "+tt.token)
 			}
@@ -181,8 +197,8 @@ func TestHandlerUnauthorizedWhenNoTokenCreated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewHandler(st, r, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	req := httptest.NewRequest(http.MethodPost, LogsPath, bytes.NewReader(readFixture(t)))
+	h := NewHandler(config.Defaults(), st, r, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	req := newLoopbackRequest(http.MethodPost, LogsPath, bytes.NewReader(readFixture(t)))
 	req.Header.Set("Authorization", "Bearer "+testToken)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -207,7 +223,7 @@ func TestHealthz(t *testing.T) {
 	f := newFixture(t)
 	get := func(method string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
-		f.handler.ServeHTTP(rec, httptest.NewRequest(method, HealthPath, nil))
+		f.handler.ServeHTTP(rec, newLoopbackRequest(method, HealthPath, nil))
 		return rec
 	}
 

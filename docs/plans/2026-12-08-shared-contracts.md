@@ -278,8 +278,8 @@ func RepoName(repo string) string
 package config
 
 type Config struct {
-	Listen        string    `yaml:"listen"`         // default ":4318"
-	PublicURL     string    `yaml:"public_url"`     // https URL laptops send to; required by export
+	Listen        string    `yaml:"listen"`         // default "127.0.0.1:4318"
+	PublicURL     string    `yaml:"public_url"`     // derived from listen in plain loopback mode; required by export with TLS
 	TLS           TLS       `yaml:"tls"`
 	DataDir       string    `yaml:"data_dir"`       // required
 	RetentionDays int       `yaml:"retention_days"` // default 90, min 1
@@ -314,6 +314,7 @@ Validation:
 - TLS: both files are set, or neither.
 - With no TLS, `Listen` must resolve to a loopback host. `Validate` checks the literal host: `127.0.0.1`, `::1`, `localhost`. An empty host is not loopback.
 - `PublicURL`, when set, must be `https://` unless its host is loopback.
+- With no TLS and a loopback listen on a non-zero port, Load derives an empty PublicURL as http://<listen>, with localhost written as 127.0.0.1.
 
 ### `internal/store` (Plan 1, shell; extended in Plans 2 and 3)
 
@@ -417,9 +418,11 @@ var ErrUnsupportedMediaType = errors.New("unsupported media type") // 415
 var ErrMalformed = errors.New("malformed otlp payload")           // 400
 var ErrTooLarge = errors.New("payload too large")                  // 413
 
-// NewHandler serves POST /v1/logs: bearer auth (constant-time vs store hash), decode, redact,
-// repopath.Resolve, store.UpsertCalls. Status: 200/400/401/405/413/415/503.
-func NewHandler(st *store.Store, r *redact.Redactor, logger *slog.Logger) http.Handler
+// NewHandler serves POST /v1/logs: Host check (421; hostname only; 127.0.0.1, localhost, ::1,
+// plus the public_url host with TLS), Origin check (any Origin → 403), bearer auth (constant-time
+// vs store hash), decode, redact, repopath.Resolve, store.UpsertCalls.
+// Status: 200/400/401/403/404/405/413/415/421/503.
+func NewHandler(cfg config.Config, st *store.Store, r *redact.Redactor, logger *slog.Logger) http.Handler
 
 // Serve runs the HTTPS server (or HTTP on loopback only) with timeouts until ctx is done,
 // plus the daily retention job. Graceful shutdown within 10s.
@@ -655,6 +658,38 @@ func HumanRemoved(previous, current rules.Layers) []rules.ScopedRule
 // MaskEnvSecrets replaces secret-looking env values in a settings file (used for diff.patch).
 func MaskEnvSecrets(settings []byte) ([]byte, error)
 
+// MaskEnvSecretsRaw is MaskEnvSecrets without re-encoding: each secret value under the top-level
+// env becomes "***" in place and every other byte is kept, so a diff shows every byte a rewrite
+// changes on disk.
+func MaskEnvSecretsRaw(settings []byte) ([]byte, error)
+
+// EnvVar is one settings key and its string value.
+type EnvVar struct{ Name, Value string }
+
+// TelemetryEnv lists the variables Claude Code needs to send tool-call events, in output order.
+func TelemetryEnv(t Telemetry) []EnvVar
+
+// ValidIngestToken accepts "dwp_" followed by base64url characters.
+func ValidIngestToken(token string) bool
+
+// EnvOTLPHeaders is the static OTLP headers variable; it carries the ingest token.
+const EnvOTLPHeaders = "OTEL_EXPORTER_OTLP_HEADERS"
+
+// EnvOverrides returns the env keys present in settings among the logs-specific OTLP override
+// keys, then extra, in that order. Key matching is exact. Invalid input wraps ErrInvalidSettings.
+func EnvOverrides(settings []byte, extra ...string) ([]string, error)
+
+// KeyChange is one key SetStringKeys added or replaced. Key is a top-level key or "env.<NAME>".
+type KeyChange struct {
+	Key      string
+	Replaced bool // false when the key was added
+}
+
+// SetStringKeys sets env entries under "env" and top entries as top-level keys, keeping every
+// other key and the order of existing keys. It returns existing unchanged (not re-encoded) when
+// changes is empty.
+func SetStringKeys(existing []byte, env, top []EnvVar) (out []byte, changes []KeyChange, err error)
+
 // SafeText escapes control, bidi and other non-graphic runes and backslashes in call-derived text
 // for terminals; CodeSpan renders call-derived text as a Markdown code span. Use them for every
 // string derived from calls, rules or repo names that reaches a terminal or a report.
@@ -715,7 +750,7 @@ func main() { os.Exit(code(run(context.Background(), os.Args[1:], os.Getenv, os.
 func run(ctx context.Context, args []string, getenv func(string) string, stdin io.Reader, stdout, stderr io.Writer) error
 ```
 
-**Global flags:** `--config` (default `dwarpal.yaml`; env `DWARPAL_CONFIG`) and `--log-level` (default `info`). Config is loaded lazily by each command that needs it; `version` never loads config.
+**Global flags:** `--config` (default: `dwarpal.yaml` in the per-user config directory, see `config.ResolveUserDirs`; env `DWARPAL_CONFIG`) and `--log-level` (default `info`). Config is loaded lazily by each command that needs it; `version` never loads config.
 
 **Version metadata:** `cmd/dwarpal/version.go` declares `var (version = "dev"; commit = ""; date = "")`, set via `-ldflags "-X main.version=… -X main.commit=… -X main.date=…"`. When unset, fall back to `runtime/debug.ReadBuildInfo` (module version, `vcs.revision`, `vcs.time`). `dwarpal version` prints one line: `dwarpal <version> (<commit>, <date>)`.
 
@@ -723,12 +758,20 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 
 | Command | Flags |
 |---|---|
+| `init` | `--data-dir`, `--replace-config`, `--replace-token` |
 | `serve` | — |
 | `token create` | — |
 | `token rotate` | — |
 | `suggest` | `--repos`, `--company-file` |
 | `replay` | `--repos`, `--company-file`, `--format text\|json` |
 | `export` | `--repos` (required), `--company-file`, `--ingest-token-file`, `--out` |
+| `report` | `--repos` (required), `--out`, `--ingest-token-file` |
+| `client setup` | `--yes`, `--dry-run` |
+| `client undo` | `--yes`, `--dry-run` |
+| `client token` | — |
+| `doctor` | — |
+| `service install` | — |
+| `service uninstall` | — |
 | `version` | — |
 
 **Tokens:** formatted `dwp_` + base64url(32 random bytes), printed once to stdout. `create` fails if a token exists; `rotate` replaces it.

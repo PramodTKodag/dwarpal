@@ -53,7 +53,7 @@ func (f *fixture) freezeClock(t *testing.T) {
 func (f *fixture) serveUnread(t *testing.T, method, target string, header http.Header) *httptest.ResponseRecorder {
 	t.Helper()
 	body := &tripwireBody{t: t}
-	req := httptest.NewRequest(method, target, body)
+	req := newLoopbackRequest(method, target, body)
 	for k, vs := range header {
 		req.Header[k] = vs
 	}
@@ -121,7 +121,7 @@ func TestHandlerIgnoresTokenInQueryString(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("control request status = %d", rec.Code)
 	}
-	req := httptest.NewRequest(http.MethodPost, LogsPath+"?token="+testToken+"&access_token="+testToken, bytes.NewReader(readFixture(t)))
+	req := newLoopbackRequest(http.MethodPost, LogsPath+"?token="+testToken+"&access_token="+testToken, bytes.NewReader(readFixture(t)))
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	f.handler.ServeHTTP(rec, req)
@@ -134,7 +134,7 @@ func TestHandlerAcceptsBearerSchemeInAnyCase(t *testing.T) {
 	f := newFixture(t)
 	for _, scheme := range []string{"Bearer", "bearer", "BEARER", "bEaReR"} {
 		t.Run(scheme, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, LogsPath, bytes.NewReader(readFixture(t)))
+			req := newLoopbackRequest(http.MethodPost, LogsPath, bytes.NewReader(readFixture(t)))
 			req.Header.Set("Authorization", scheme+" "+testToken)
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
@@ -249,7 +249,7 @@ func TestHandlerRejectsMoreBadPayloads(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, LogsPath, bytes.NewReader(tt.body))
+			req := newLoopbackRequest(http.MethodPost, LogsPath, bytes.NewReader(tt.body))
 			req.Header.Set("Authorization", "Bearer "+testToken)
 			if tt.contentType != "" {
 				req.Header.Set("Content-Type", tt.contentType)
