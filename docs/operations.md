@@ -1,6 +1,6 @@
 # Operating Dwarpal
 
-This guide is for the platform lead who runs Dwarpal for a team. It covers installing with Docker Compose (or natively), TLS, the ingest token, turning on telemetry on laptops, onboarding a design-partner team, backup, upgrade, retention, release verification, and what a maintainer does when a release run fails.
+This guide is for the platform lead who runs Dwarpal for a team. A single developer on one machine wants the [solo quick start in the README](../README.md#solo-native) instead. It covers installing with Docker Compose (or natively), TLS, the ingest token, turning on telemetry on laptops, onboarding a design-partner team, backup, upgrade, retention, release verification, and what a maintainer does when a release run fails.
 
 ## How it fits together
 
@@ -9,7 +9,7 @@ This guide is for the platform lead who runs Dwarpal for a team. It covers insta
 - You run `suggest`, `replay` and `export` as one-off containers against the same data volume.
 - Dwarpal makes no outbound network calls and installs nothing on laptops.
 
-## Install with Docker Compose (recommended)
+## Install with Docker Compose
 
 You need Docker Engine with the Compose and buildx plugins on a Linux host, plus `git`, `jq` and the GitHub CLI (`gh`). Verification uses `gh`, so run `gh auth login` first.
 
@@ -182,7 +182,7 @@ Every release is signed and attested; verify before installing.
   - Then: `tar -xzf dwarpal_<version>_linux_amd64.tar.gz dwarpal && sudo install -m 0755 dwarpal /usr/local/bin/dwarpal`.
 - **From source (Go 1.26+):** `CGO_ENABLED=0 go install github.com/PramodTKodag/dwarpal/cmd/dwarpal@v0.1.0`.
 
-Native runs read the config from `--config <path>`, or the `DWARPAL_CONFIG` environment variable, or `dwarpal.yaml` in the working directory. Use the same keys as above, with native paths for `data_dir` and the `tls` files.
+Native runs read the config from `--config <path>`, or the `DWARPAL_CONFIG` environment variable, or `dwarpal.yaml` in the per-user config directory (macOS `~/Library/Application Support/dwarpal/`; Linux `$XDG_CONFIG_HOME/dwarpal` or `~/.config/dwarpal`). Windows has no per-user default, so there pass `--config` or set `DWARPAL_CONFIG`. A server install should name its config explicitly, as the systemd unit below does with `DWARPAL_CONFIG`. Use the same keys as above, with native paths for `data_dir` and the `tls` files. For one developer on one machine, `dwarpal init` writes this config and the token for you; see the [README](../README.md#solo-native).
 
 A minimal systemd unit for the native binary (`/etc/systemd/system/dwarpal.service`). Create the user first with `sudo useradd --system --no-create-home --shell /usr/sbin/nologin dwarpal`. Put the config in `/etc/dwarpal/dwarpal.yaml` with `data_dir: /var/lib/dwarpal`.
 
@@ -267,10 +267,11 @@ Laptops authenticate with one write-only bearer token. It can submit telemetry a
 
 - `token create` prints the token (`dwp_…`) once, and fails if a token already exists.
 - `token rotate` replaces it. The old token stops working at once, so update the managed-settings file right after rotating. Telemetry from laptops still on the old token is rejected (401) until they get the new file.
+- A solo install keeps the token in `ingest-token` next to `dwarpal.yaml`; `token rotate` updates that file too. Restart Claude Code afterwards: a running session caches the headers helper's output (about 29 minutes by default) and keeps sending the old token until then.
 
 ## Turn on telemetry on laptops
 
-Claude Code reads exporter, endpoint and header settings only from managed settings, never from project settings. Ship this file through MDM to a pilot group first:
+Claude Code reads exporter, endpoint and header settings from managed settings and from the user's `~/.claude/settings.json` (an `env` block and `otelHeadersHelper`), and ignores them in project settings. Claude Code's monitoring documentation says: "Claude Code ignores the OpenTelemetry exporter variables in a repository's `.claude/settings.json` and `.claude/settings.local.json`... Set them in managed settings, or have each developer set them in their shell or `~/.claude/settings.json`." A spike confirmed the user-level path with Claude Code 2.1.337 (`docs/superpowers/notes/2026-12-09-otlp-user-settings-spike.md`). For a team, ship them through managed settings so every laptop gets them; a solo developer uses `dwarpal client setup`, which writes the user-level settings. Ship this file through MDM to a pilot group first:
 
 ```json
 {
@@ -301,6 +302,17 @@ Claude Code reads exporter, endpoint and header settings only from managed setti
 | Windows | `C:\Program Files\ClaudeCode\managed-settings.json` |
 
 Server-managed settings outrank file and MDM managed settings. Where your organization uses server-managed settings, this file is ignored.
+
+### One developer on one machine
+
+`dwarpal client setup` merges the same telemetry `env` keys, minus the header, plus `otelHeadersHelper` into `~/.claude/settings.json`, after showing a diff and asking (`--yes` skips the question, `--dry-run` only prints the diff). Claude Code runs the helper (`dwarpal client token`) and sends what it prints as the `Authorization` header, so the token never sits in `settings.json`. The README has the [quick start](../README.md#solo-native).
+
+- **Backup.** The first write keeps the original as a `0600` copy, `claude-settings.backup` (or an empty `claude-settings.created` marker when the file did not exist), in the directory of `dwarpal.yaml`. `client undo` restores it and removes it. The copy can hold secrets, so keep the config directory private and out of any repository. It is made with a hard link; on a filesystem without hard links `client setup` fails before it writes `settings.json`.
+- **Binary path.** The helper command and the service unit both hold the absolute path of the binary and of `dwarpal.yaml`. After moving or upgrading the binary, run `dwarpal client setup` (and `dwarpal service install`, if you use it) again. `dwarpal doctor` warns when the helper differs.
+- **Service.** `dwarpal service install` writes `~/Library/LaunchAgents/io.github.pramodtkodag.dwarpal.plist` (macOS) or `dwarpal.service` under `$XDG_CONFIG_HOME/systemd/user` or `~/.config/systemd/user` (Linux). It never enables or starts anything; it prints the command to run. Stop the service with the printed command before `dwarpal service uninstall`. It refuses on Windows.
+- **Static header.** A static `OTEL_EXPORTER_OTLP_HEADERS` in the settings `env` can override the helper. `client setup` and `doctor` warn about it; remove it. In the spike the helper won against a static header set through `--settings`, but precedence between the two in the same settings file was not tested, and a shell variable is not checked.
+- **Rotate, restart, outage.** After `token rotate`, restart Claude Code (see [Ingest token](#ingest-token)). Start `dwarpal serve` before `claude`: with the receiver down Claude Code still works, but events sent meanwhile are dropped, not queued.
+- **Doctor.** `dwarpal doctor` writes no data and changes nothing. While the server is stopped, SQLite may create its own `0600` `-wal` and `-shm` files next to the databases. Errors about the config file can name its path.
 
 ## Design-partner onboarding checklist
 

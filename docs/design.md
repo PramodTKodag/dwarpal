@@ -118,7 +118,7 @@ These were verified on Claude Code 2.1.337. Details are in the research notes.
 - `OTEL_METRICS_INCLUDE_REPOSITORY=true` adds `vcs.repository.url.full` and `vcs.repository.name`, derived from the `origin` remote.
 - There is no cwd or repo root on events.
 - Rejected Read/Edit/Write calls carry no path.
-- Exporter, endpoint, header and `OTEL_LOG_*` variables are ignored in project settings. They must come from managed settings.
+- Exporter, endpoint, header and `OTEL_LOG_*` variables are ignored in project settings. They come from managed settings (teams) or user settings (solo, `dwarpal client setup`); see [operations](operations.md#turn-on-telemetry-on-laptops).
 
 ### Pipeline (`POST /v1/logs`)
 
@@ -381,12 +381,14 @@ dwarpal/
     learn/                  calls in → candidates and suggestions out
     replay/                 rules + calls in → report out
     export/                 settings merge, report render, diff (bytes in → bytes out)
+    clientsetup/            merge of the telemetry env and otelHeadersHelper into user settings (bytes in → plan out)
     # shell
     config/                 dwarpal.yaml loading and validation
     store/                  SQLite, goose migrations, history-window iterator
     ingest/                 OTLP/HTTP receiver, auth, decode
     jobs/                   suggest/replay/export drivers: lock, replay gate,
                             repo discovery, temp-dir-and-rename writes
+    service/                per-user LaunchAgent or systemd --user unit files (never starts anything)
     # test-only
     archtest/               import-boundary test
   testdata/traces/          shared fixture traces (goldens live in each package's testdata/)
@@ -404,6 +406,7 @@ dwarpal/
   - `learn` imports `rules`, `bashcmd`, `toolcall` and `denylist`.
   - `replay` imports `rules` and `toolcall`.
   - `export` imports `rules`, `learn`, `replay` and `denylist` for their value types.
+  - `clientsetup` imports `export`.
 - **Shell packages** may import core packages, never the reverse.
 - **Restricted imports:**
   - Only `store` imports `database/sql` and the SQLite driver.
