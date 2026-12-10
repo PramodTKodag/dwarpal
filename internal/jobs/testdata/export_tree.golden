@@ -182,7 +182,7 @@ None.
 ## Warnings
 
 - Repo `github.com/acme/backend` has suggestions but no checkout under --repos; its rules were not exported.
-- No --company-file given: the company file was generated from scratch; deploying it replaces any existing managed settings. Without it, Dwarpal cannot detect rules a human removed from the company file.
+- No existing company file was merged: the company file was generated from scratch; deploying it replaces any existing managed settings. Without an existing file, Dwarpal cannot detect rules a human removed from the company file.
 - No ingest token was given, so the company file has no OTEL_EXPORTER_OTLP_HEADERS. A solo setup does not need it: the client helper sends the token. For a team export, add OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer <token> before deploying, or re-run with --ingest-token-file.
 - Server-managed settings outrank MDM and file-based managed settings. Where server-managed settings are in use, Claude Code ignores this file; ship the same content through the channel already in use.
 - Claude Code permission rules for Bash, Read and Edit are not a security boundary. Pair them with Claude Code sandboxing.

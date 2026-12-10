@@ -81,7 +81,7 @@ func TestExportWritesTreeByteIdenticalOnRerun(t *testing.T) {
 	if diff := cmp.Diff(wantFiles, res.Files); diff != "" {
 		t.Errorf("Files (-want +got):\n%s", diff)
 	}
-	for _, want := range []string{"Repo `github.com/acme/backend` has suggestions but no checkout", "No --company-file given"} {
+	for _, want := range []string{"Repo `github.com/acme/backend` has suggestions but no checkout", "No existing company file was merged"} {
 		if !hasWarning(res.Warnings, want) {
 			t.Errorf("no %q warning in %q", want, res.Warnings)
 		}
@@ -164,7 +164,7 @@ func TestExportWithoutCompanyWritesOnlyRepoFiles(t *testing.T) {
 			t.Errorf("diff.patch mentions %q:\n%s", text, tree[diffOutPath])
 		}
 	}
-	for _, gone := range []string{"No --company-file given", "No ingest token was given", "Server-managed settings"} {
+	for _, gone := range []string{"No existing company file was merged", "No ingest token was given", "Server-managed settings"} {
 		if hasWarning(res.Warnings, gone) || strings.Contains(tree[reportOutPath], gone) {
 			t.Errorf("solo export warns %q: %q", gone, res.Warnings)
 		}
@@ -488,7 +488,7 @@ func TestExportMasksCompanyEnvSecrets(t *testing.T) {
 			if !strings.Contains(tree[companyOutPath], proxySecret) {
 				t.Errorf("company file lost the existing proxy setting:\n%s", tree[companyOutPath])
 			}
-			if hasWarning(res.Warnings, "No --company-file given") {
+			if hasWarning(res.Warnings, "No existing company file was merged") {
 				t.Errorf("no-company-file warning despite --company-file: %q", res.Warnings)
 			}
 		})
