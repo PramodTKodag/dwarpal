@@ -16,6 +16,7 @@ import (
 	"github.com/PramodTKodag/dwarpal/internal/denylist"
 	"github.com/PramodTKodag/dwarpal/internal/export"
 	"github.com/PramodTKodag/dwarpal/internal/replay"
+	"github.com/PramodTKodag/dwarpal/internal/rules"
 	"github.com/PramodTKodag/dwarpal/internal/store"
 )
 
@@ -160,7 +161,8 @@ func renderExport(p exportPlan, rep replay.Report, opts ExportOptions, deny []de
 
 // renderSettings renders the company file, when opts.IncludeCompany asks for it, and one
 // settings file per repo that gets rules, with one diff per file in path order. The company diff
-// masks env secrets on both sides.
+// masks env secrets on both sides. Without the company file, the deny list has nowhere else to
+// live, so it is merged into every repo file written; the replay counted on it.
 func renderSettings(p exportPlan, opts ExportOptions, deny []denylist.Entry, tel export.Telemetry,
 ) (files map[string][]byte, diffs, warnings []string, err error) {
 	files = map[string][]byte{}
@@ -192,7 +194,11 @@ func renderSettings(p exportPlan, opts ExportOptions, deny []denylist.Entry, tel
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("render settings: %s: %w", repo, err)
 		}
-		merged, err := export.MergeSettings(old, p.write.Repos[repo])
+		add := p.write.Repos[repo]
+		if !opts.IncludeCompany {
+			add = withDenyRules(add, deny)
+		}
+		merged, err := export.MergeSettings(old, add)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("render settings: %s: %w", repo, err)
 		}
@@ -200,6 +206,15 @@ func renderSettings(p exportPlan, opts ExportOptions, deny []denylist.Entry, tel
 		diffs = append(diffs, export.UnifiedDiff(rel, old, merged))
 	}
 	return files, diffs, warnings, nil
+}
+
+// withDenyRules returns set with the deny list's rules added to its deny list; set is not changed.
+func withDenyRules(set rules.Set, deny []denylist.Entry) rules.Set {
+	set.Deny = slices.Clone(set.Deny)
+	for _, e := range deny {
+		set.Deny = append(set.Deny, e.Rule)
+	}
+	return set
 }
 
 // maskedDiff diffs before and after with every secret env value masked on both sides, so neither a
