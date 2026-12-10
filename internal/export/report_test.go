@@ -78,8 +78,27 @@ func TestRenderReport(t *testing.T) {
 		"Repo github.com/acme/backend has suggestions but no checkout under --repos; its rules were not exported.",
 		warnRepoRoot,
 	}
-	checkGolden(t, "report.md.golden", RenderReport(set, rep, warnings))
-	checkGolden(t, "report_empty.md.golden", RenderReport(learn.SuggestionSet{}, replay.Report{}, nil))
+	checkGolden(t, "report.md.golden", RenderReport(set, rep, warnings, true))
+	checkGolden(t, "report_empty.md.golden", RenderReport(learn.SuggestionSet{}, replay.Report{}, nil, true))
+}
+
+// A report without the company file ships only repo files and points at dwarpal report for the
+// next run: no company file to deploy, and not the team export command.
+func TestRenderReportWithoutCompanyShipsOnlyRepoFiles(t *testing.T) {
+	got := string(RenderReport(learn.SuggestionSet{}, replay.Report{}, nil, false))
+	for _, want := range []string{
+		"- Repo files: copy each `repos/<host>/<owner>/<repo>/.claude/settings.json` into that repository and open a pull request.",
+		"Run `dwarpal report --repos ~/code --out ./dwarpal-out` to build the next report.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("solo report lacks %q:\n%s", want, got)
+		}
+	}
+	for _, gone := range []string{"managed-settings.json", "MDM", "dwarpal export", "dwarpal suggest", "docker compose"} {
+		if strings.Contains(got, gone) {
+			t.Errorf("solo report still mentions %q:\n%s", gone, got)
+		}
+	}
 }
 
 func TestCodeSpan(t *testing.T) {
@@ -111,7 +130,7 @@ func TestCodeSpanInWarnings(t *testing.T) {
 		}
 	}
 	warning := "Repo " + CodeSpan("[x](https://evil.example)\x1b[2J") + " rule " + CodeSpan(`Bash(echo a\b)`)
-	got := string(RenderReport(learn.SuggestionSet{}, replay.Report{}, []string{warning}))
+	got := string(RenderReport(learn.SuggestionSet{}, replay.Report{}, []string{warning}, true))
 	want := "- Repo `[x](https://evil.example)\\u001b[2J` rule `Bash(echo a\\\\b)`\n"
 	if !strings.Contains(got, want) {
 		t.Errorf("report warning not escaped once inside code spans; want line %q in:\n%s", want, got)
@@ -188,7 +207,7 @@ func TestRenderReportEscapesCallDerivedText(t *testing.T) {
 	hostileBehavior.Behavior = "allow\x1b[2J"
 	set.Suggestions = append(set.Suggestions, learn.Suggestion{ID: "cccccccccccc", Rule: hostileBehavior})
 	rep := replay.Report{Stale: []rules.ScopedRule{companyAllow("ls\u200b *"), hostileBehavior}}
-	got := RenderReport(set, rep, []string{"x\x1b[31m", "two\nlines"})
+	got := RenderReport(set, rep, []string{"x\x1b[31m", "two\nlines"}, true)
 
 	for _, r := range string(got) {
 		if r != '\n' && !unicode.IsGraphic(r) {
