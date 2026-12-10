@@ -68,6 +68,9 @@ func TestNewPlanMergesAndMasks(t *testing.T) {
 	if !containsChange(p.Changes, want) {
 		t.Fatalf("changes %+v lack %+v", p.Changes, want)
 	}
+	if len(p.Warnings) != 0 {
+		t.Fatalf("a clean merge warns: %q", p.Warnings)
+	}
 }
 
 func containsChange(cs []export.KeyChange, want export.KeyChange) bool {
@@ -90,6 +93,48 @@ func TestNewPlanDiffShowsReformatting(t *testing.T) {
 	}
 	if strings.Contains(p.Diff, "sk-ant-s3cret") {
 		t.Fatal("diff shows an env secret")
+	}
+}
+
+const (
+	oldHelperToken = "dwp_live1234"
+	apiKeyToken    = "sk-ant-apikeyhelper"
+)
+
+// settingsWithHelpers hand-writes commands that embed secrets, the way a user might.
+const settingsWithHelpers = `{
+  "model": "opus",
+  "apiKeyHelper": "get-key ` + apiKeyToken + `",
+  "otelHeadersHelper": "echo '{\"Authorization\":\"Bearer ` + oldHelperToken + `\"}'"
+}
+`
+
+func TestNewPlanDiffMasksReplacedHelperAndCommandKeys(t *testing.T) {
+	p, err := NewPlan(Input{Existing: []byte(settingsWithHelpers), Endpoint: endpoint, HelperCommand: helper})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{oldHelperToken, apiKeyToken} {
+		if strings.Contains(p.Diff, secret) {
+			t.Fatalf("diff shows a secret from a command key:\n%s", p.Diff)
+		}
+	}
+	if !strings.Contains(p.Diff, `+  "otelHeadersHelper": "`+helper+`"`) {
+		t.Fatalf("diff does not show the new helper command:\n%s", p.Diff)
+	}
+	if !strings.Contains(p.Diff, `-  "otelHeadersHelper": "***"`) {
+		t.Fatalf("diff does not show the old helper as replaced:\n%s", p.Diff)
+	}
+}
+
+func TestNewPlanDiffShowsUnchangedHelper(t *testing.T) {
+	in := []byte(`{"otelHeadersHelper":"` + helper + `"}`)
+	p, err := NewPlan(Input{Existing: in, Endpoint: endpoint, HelperCommand: helper})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(p.Diff, `"otelHeadersHelper": "***"`) {
+		t.Fatalf("diff masks a helper the plan leaves as it is:\n%s", p.Diff)
 	}
 }
 
@@ -177,9 +222,53 @@ func TestHelperCommandQuotes(t *testing.T) {
 	}
 }
 
+// fuzzSecrets lists the secret-looking strings in existing: env values other than the telemetry
+// variables, and the top-level command keys. A value is kept only when it occurs once in the
+// input and is not part of what the plan writes, so no diff line may legitimately show it.
+func fuzzSecrets(existing []byte, planned string) []string {
+	var doc struct {
+		Env map[string]any `json:"env"`
+	}
+	var top map[string]any
+	if json.Unmarshal(existing, &doc) != nil || json.Unmarshal(existing, &top) != nil {
+		return nil
+	}
+	public := map[string]bool{}
+	for _, v := range export.TelemetryEnv(export.Telemetry{Endpoint: endpoint}) {
+		public[v.Name] = true
+	}
+	var candidates []any
+	for name, v := range doc.Env {
+		if !public[name] {
+			candidates = append(candidates, v)
+		}
+	}
+	for _, key := range []string{HelperKey, "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport"} {
+		candidates = append(candidates, top[key])
+	}
+	var secrets []string
+	for _, c := range candidates {
+		s, ok := c.(string)
+		if ok && len(s) >= 8 && strings.Count(string(existing), s) == 1 && !strings.Contains(planned, s) {
+			secrets = append(secrets, s)
+		}
+	}
+	return secrets
+}
+
 func FuzzNewPlan(f *testing.F) {
-	for _, seed := range []string{"", "{}", `{"env":{"A":"b"}}`, `{"env":[]}`, `{"a":1,}`, "\ufeff{}", `{"a":{"b":{"c":[1,{"d":null}]}}}`} {
+	seeds := []string{
+		"", "{}", `{"env":{"A":"b"}}`, `{"env":[]}`, `{"a":1,}`, "\ufeff{}", `{"a":{"b":{"c":[1,{"d":null}]}}}`,
+		`{"env":{"API_KEY":"fuzz-secret-env","OTEL_LOGS_EXPORTER":"otlp"}}`,
+		`{"apiKeyHelper":"get-key fuzz-secret-api","otelHeadersHelper":"echo fuzz-secret-helper","env":{"X":"fuzz-secret-x"}}`,
+		settingsWithHelpers,
+	}
+	for _, seed := range seeds {
 		f.Add([]byte(seed))
+	}
+	planned := helper + endpoint + HelperKey + diffPath
+	for _, v := range export.TelemetryEnv(export.Telemetry{Endpoint: endpoint}) {
+		planned += v.Name + v.Value
 	}
 	f.Fuzz(func(t *testing.T, existing []byte) {
 		p, err := NewPlan(Input{Existing: existing, Endpoint: endpoint, HelperCommand: helper})
@@ -192,9 +281,14 @@ func FuzzNewPlan(f *testing.F) {
 		if !json.Valid(p.New) {
 			t.Fatalf("plan produced invalid JSON: %q", p.New)
 		}
+		for _, secret := range fuzzSecrets(existing, planned) {
+			if strings.Contains(p.Diff, secret) {
+				t.Fatalf("diff shows a secret from the input:\n%s", p.Diff)
+			}
+		}
 		again, err := NewPlan(Input{Existing: p.New, Endpoint: endpoint, HelperCommand: helper})
-		if err != nil || len(again.Changes) != 0 {
-			t.Fatalf("not idempotent: %+v, %v", again.Changes, err)
+		if err != nil || len(again.Changes) != 0 || again.Diff != "" || string(again.New) != string(p.New) {
+			t.Fatalf("not idempotent: %+v, %v", again, err)
 		}
 	})
 }

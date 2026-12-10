@@ -414,3 +414,29 @@ func TestMaskEnvSecretsRawRefusesLikeMaskEnvSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestMaskTopLevelRawMasksOnlyNamedTopLevelKeys(t *testing.T) {
+	in := "{\"apiKeyHelper\" :  \"get-key s3cret\",\n\t\"env\": {\"apiKeyHelper\": \"keep\"},\n" +
+		"\t\"otelHeadersHelper\": {\"nested\": [1, \"s3cret\"]}, \"model\": \"opus\"}"
+	want := "{\"apiKeyHelper\" :  \"***\",\n\t\"env\": {\"apiKeyHelper\": \"keep\"},\n" +
+		"\t\"otelHeadersHelper\": \"***\", \"model\": \"opus\"}"
+	got, err := MaskTopLevelRaw([]byte(in), "apiKeyHelper", "otelHeadersHelper", "absent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(want, string(got)); diff != "" {
+		t.Fatalf("masked (-want +got):\n%s", diff)
+	}
+}
+
+func TestMaskTopLevelRawRefusesLikeMaskEnvSecretsRaw(t *testing.T) {
+	if got, err := MaskTopLevelRaw(nil, "a"); got != nil || err != nil {
+		t.Fatalf("MaskTopLevelRaw(nil) = %q, %v; want nil, nil", got, err)
+	}
+	for _, in := range []string{`{"a":"SECRET-VALUE",}`, `{"a":"SECRET-VALUE"} x`, `["SECRET-VALUE"]`} {
+		_, err := MaskTopLevelRaw([]byte(in), "a")
+		if !errors.Is(err, ErrInvalidSettings) || strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("%q: err = %v, want ErrInvalidSettings without the value", in, err)
+		}
+	}
+}

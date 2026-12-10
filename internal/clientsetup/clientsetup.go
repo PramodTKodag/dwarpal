@@ -4,8 +4,10 @@
 package clientsetup
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/PramodTKodag/dwarpal/internal/export"
@@ -68,18 +70,56 @@ func NewPlan(in Input) (Plan, error) {
 	return p, nil
 }
 
-// MaskedDiff is a unified diff of two settings files as they are on disk, with every secret env
-// value masked in place. old nil means the file is new; new nil means the file is removed.
+// commandKeys are top-level settings keys whose values are commands that may embed credentials.
+// A diff never shows them, so a neighbouring line cannot leak one.
+var commandKeys = []string{"apiKeyHelper", "awsAuthRefresh", "awsCredentialExport"}
+
+// MaskedDiff is a unified diff of two settings files as they are on disk. Every secret env value,
+// every command key and an old HelperKey value that the new file replaces is masked in place;
+// the new HelperKey value is shown. old nil means the file is new.
 func MaskedDiff(old, new []byte) (string, error) {
-	oldMasked, err := export.MaskEnvSecretsRaw(old)
+	oldKeys := commandKeys
+	if !sameHelper(old, new) {
+		oldKeys = append(slices.Clone(commandKeys), HelperKey)
+	}
+	oldMasked, err := maskSettings(old, oldKeys)
 	if err != nil {
 		return "", fmt.Errorf("masked diff: %w", err)
 	}
-	newMasked, err := export.MaskEnvSecretsRaw(new)
+	newMasked, err := maskSettings(new, commandKeys)
 	if err != nil {
 		return "", fmt.Errorf("masked diff: %w", err)
 	}
 	return export.UnifiedDiff(diffPath, oldMasked, newMasked), nil
+}
+
+// maskSettings masks the secret env values and the values of the given top-level keys.
+func maskSettings(settings []byte, keys []string) ([]byte, error) {
+	masked, err := export.MaskEnvSecretsRaw(settings)
+	if err != nil {
+		return nil, err
+	}
+	return export.MaskTopLevelRaw(masked, keys...)
+}
+
+// sameHelper reports whether both files hold the same HelperKey string, so the diff may show it.
+// Files that do not decode count as different: the value then stays masked.
+func sameHelper(old, new []byte) bool {
+	oldValue, oldOK := helperValue(old)
+	newValue, newOK := helperValue(new)
+	return oldOK && newOK && oldValue == newValue
+}
+
+func helperValue(settings []byte) (string, bool) {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(settings, &top) != nil {
+		return "", false
+	}
+	var value string
+	if json.Unmarshal(top[HelperKey], &value) != nil {
+		return "", false
+	}
+	return value, true
 }
 
 // HeadersJSON is what `dwarpal client token` prints for otelHeadersHelper.

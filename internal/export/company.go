@@ -239,6 +239,28 @@ func MaskEnvSecretsRaw(settings []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mask env: %w", err)
 	}
+	return maskSpans(settings, spans), nil
+}
+
+// MaskTopLevelRaw replaces, in place, the value of each named top-level key with "***" and keeps
+// every other byte, whatever type the value has. Callers use it for keys that hold a command or
+// credential. nil or JSON-whitespace-only input is returned as is. Errors never carry a value.
+func MaskTopLevelRaw(settings []byte, keys ...string) ([]byte, error) {
+	if len(bytes.Trim(settings, jsonWhitespace)) == 0 {
+		return settings, nil
+	}
+	if _, err := parseObject(settings); err != nil { // one parser decides what is valid
+		return nil, fmt.Errorf("mask top-level keys: %w", err)
+	}
+	spans, err := topLevelValueSpans(settings, keys)
+	if err != nil {
+		return nil, fmt.Errorf("mask top-level keys: %w", err)
+	}
+	return maskSpans(settings, spans), nil
+}
+
+// maskSpans replaces each byte range of settings, in order, with the masked value.
+func maskSpans(settings []byte, spans [][2]int) []byte {
 	out := make([]byte, 0, len(settings))
 	last := 0
 	for _, sp := range spans {
@@ -246,7 +268,32 @@ func MaskEnvSecretsRaw(settings []byte) ([]byte, error) {
 		out = append(out, `"`+maskedValue+`"`...)
 		last = sp[1]
 	}
-	return append(out, settings[last:]...), nil
+	return append(out, settings[last:]...)
+}
+
+// topLevelValueSpans returns the byte ranges [start, end) of the top-level values whose key is in
+// keys. data has passed parseObject, so it is one object without duplicate keys.
+func topLevelValueSpans(data []byte, keys []string) ([][2]int, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if _, err := dec.Token(); err != nil { // '{'
+		return nil, syntaxError(dec)
+	}
+	var spans [][2]int
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, syntaxError(dec)
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, syntaxError(dec)
+		}
+		if key, _ := keyTok.(string); slices.Contains(keys, key) {
+			end := int(dec.InputOffset())
+			spans = append(spans, [2]int{end - len(value), end})
+		}
+	}
+	return spans, nil
 }
 
 // secretEnvSpans returns the byte ranges [start, end) of the top-level env values isPublicEnv
