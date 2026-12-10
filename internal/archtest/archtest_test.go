@@ -39,17 +39,19 @@ type boundary struct {
 // including packages later plans add. Every package in the module must appear here.
 var table = map[string]boundary{
 	// pure core
-	"internal/toolcall": {kind: core},
-	"internal/repopath": {kind: core},
-	"internal/bashcmd":  {kind: core, external: []string{"mvdan.cc/sh/v3/syntax"}},
-	"internal/rules":    {kind: core, internal: []string{"bashcmd", "toolcall"}},
-	"internal/redact":   {kind: core, internal: []string{"toolcall"}},
-	"internal/denylist": {kind: core, internal: []string{"rules"}, external: []string{"go.yaml.in/yaml/v3"}},
-	"internal/learn":    {kind: core, internal: []string{"rules", "bashcmd", "toolcall", "denylist"}},
-	"internal/replay":   {kind: core, internal: []string{"rules", "toolcall"}},
-	"internal/export":   {kind: core, internal: []string{"rules", "learn", "replay", "denylist"}, external: []string{"github.com/aymanbagabas/go-udiff"}},
+	"internal/toolcall":    {kind: core},
+	"internal/repopath":    {kind: core},
+	"internal/bashcmd":     {kind: core, external: []string{"mvdan.cc/sh/v3/syntax"}},
+	"internal/rules":       {kind: core, internal: []string{"bashcmd", "toolcall"}},
+	"internal/redact":      {kind: core, internal: []string{"toolcall"}},
+	"internal/denylist":    {kind: core, internal: []string{"rules"}, external: []string{"go.yaml.in/yaml/v3"}},
+	"internal/learn":       {kind: core, internal: []string{"rules", "bashcmd", "toolcall", "denylist"}},
+	"internal/replay":      {kind: core, internal: []string{"rules", "toolcall"}},
+	"internal/export":      {kind: core, internal: []string{"rules", "learn", "replay", "denylist"}, external: []string{"github.com/aymanbagabas/go-udiff"}},
+	"internal/clientsetup": {kind: core, internal: []string{"export"}},
 	// shell
-	"internal/config": {kind: shell, external: []string{"go.yaml.in/yaml/v3"}},
+	"internal/config":  {kind: shell, external: []string{"go.yaml.in/yaml/v3"}},
+	"internal/service": {kind: shell},
 	"internal/store": {kind: shell, internal: []string{"toolcall", "learn", "rules"},
 		external: []string{"modernc.org/sqlite", "github.com/pressly/goose/v3"},
 		stdlib:   []string{"database/sql"}},
@@ -62,7 +64,7 @@ var table = map[string]boundary{
 		external: []string{"github.com/gofrs/flock"},
 		stdlib:   []string{"os/exec"}},
 	"cmd/dwarpal": {kind: shell,
-		internal: []string{"config", "store", "ingest", "jobs", "toolcall", "rules", "learn", "replay", "export"},
+		internal: []string{"config", "store", "ingest", "jobs", "service", "clientsetup", "toolcall", "rules", "learn", "replay", "export"},
 		external: []string{"github.com/spf13/cobra"},
 		stdlib:   []string{"net/http"}},
 	// test-only
