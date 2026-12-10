@@ -13,6 +13,9 @@ import (
 )
 
 func TestServiceInstallWritesUnitAndPrintsCommand(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("service install refuses root")
+	}
 	env, dirs := initedHome(t)
 	r := runCLI(t, env, "service", "install")
 	if r.err != nil {
@@ -41,6 +44,9 @@ func TestServiceInstallWritesUnitAndPrintsCommand(t *testing.T) {
 }
 
 func TestServiceUninstallRemovesUnitAndPrintsStopCommand(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("service install refuses root")
+	}
 	env, _ := initedHome(t)
 	if r := runCLI(t, env, "service", "install"); r.err != nil {
 		t.Fatalf("install: %v\n%s", r.err, r.stderr)
