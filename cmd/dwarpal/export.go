@@ -53,6 +53,7 @@ func newExportCmd(g *globals) *cobra.Command {
 				return err
 			}
 			opts.Now = time.Now().UTC()
+			opts.IncludeCompany = true // export is the team flow: it always writes the company file
 			_, err = runExport(cmd.Context(), cfg, opts, g.stdout, logger)
 			return err
 		},

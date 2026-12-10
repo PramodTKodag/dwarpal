@@ -34,6 +34,9 @@ type ExportOptions struct {
 	Options
 	OutDir          string // --out; default DefaultOutDir
 	IngestTokenFile string // --ingest-token-file; optional
+	// IncludeCompany writes company/managed-settings.json and the warnings about it. False is a
+	// solo export: only the repo settings files, diff.patch and report.md.
+	IncludeCompany bool
 }
 
 // ExportResult describes a written export.
@@ -53,9 +56,9 @@ var (
 	ErrEmptyIngestToken  = errors.New("ingest token file is empty")
 )
 
-// Export writes the company file, one merged settings file per discovered repo with new rules,
-// diff.patch and report.md for the latest suggestion set into a new <OutDir>/export-<timestamp>
-// folder, then records the export. It refuses (ErrReplayNotPassed) unless the latest replay of
+// Export writes the company file (only with opts.IncludeCompany), one merged settings file per
+// discovered repo with new rules, diff.patch and report.md for the latest suggestion set into a
+// new <OutDir>/export-<timestamp> folder, then records the export. It refuses (ErrReplayNotPassed) unless the latest replay of
 // that set passed and a fresh replay of the exact rules being written still passes. It holds
 // the job lock for the whole run. A failure leaves no export folder behind.
 func Export(ctx context.Context, st *store.Store, cfg config.Config, opts ExportOptions) (ExportResult, error) {
@@ -119,7 +122,7 @@ func exportLatest(ctx context.Context, st *store.Store, cfg config.Config, opts 
 	if err != nil {
 		return ExportResult{}, err
 	}
-	plan, err := planExport(set, existing, checkouts, humanRemoved, deny, opts.CompanyFile)
+	plan, err := planExport(set, existing, checkouts, humanRemoved, deny, opts.CompanyFile, opts.IncludeCompany)
 	if err != nil {
 		return ExportResult{}, err
 	}
@@ -128,7 +131,7 @@ func exportLatest(ctx context.Context, st *store.Store, cfg config.Config, opts 
 		return ExportResult{}, err
 	}
 	tel := export.Telemetry{Endpoint: cfg.PublicURL, IngestToken: token}
-	files, warnings, err := renderExport(plan, rep, opts.CompanyFile, deny, tel)
+	files, warnings, err := renderExport(plan, rep, opts, deny, tel)
 	if err != nil {
 		return ExportResult{}, err
 	}
@@ -142,10 +145,10 @@ func exportLatest(ctx context.Context, st *store.Store, cfg config.Config, opts 
 
 // renderExport renders every output file: the settings files, diff.patch with secrets masked,
 // and report.md listing only the written suggestions. Warnings are the plan's, then the
-// company file's.
-func renderExport(p exportPlan, rep replay.Report, companyFile string, deny []denylist.Entry, tel export.Telemetry,
+// company file's (without the company file: only the ones every export carries).
+func renderExport(p exportPlan, rep replay.Report, opts ExportOptions, deny []denylist.Entry, tel export.Telemetry,
 ) (map[string][]byte, []string, error) {
-	files, diffs, companyWarnings, err := renderSettings(p, companyFile, deny, tel)
+	files, diffs, companyWarnings, err := renderSettings(p, opts, deny, tel)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -155,24 +158,31 @@ func renderExport(p exportPlan, rep replay.Report, companyFile string, deny []de
 	return files, warnings, nil
 }
 
-// renderSettings renders the company file and one settings file per repo that gets rules, with
-// one diff per file in path order. The company diff masks env secrets on both sides.
-func renderSettings(p exportPlan, companyFile string, deny []denylist.Entry, tel export.Telemetry,
+// renderSettings renders the company file, when opts.IncludeCompany asks for it, and one
+// settings file per repo that gets rules, with one diff per file in path order. The company diff
+// masks env secrets on both sides.
+func renderSettings(p exportPlan, opts ExportOptions, deny []denylist.Entry, tel export.Telemetry,
 ) (files map[string][]byte, diffs, warnings []string, err error) {
-	companyOld, err := readCompanyFile(companyFile)
-	if err != nil {
-		return nil, nil, nil, err
+	files = map[string][]byte{}
+	if opts.IncludeCompany {
+		companyOld, err := readCompanyFile(opts.CompanyFile)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		companyNew, companyWarnings, err := export.CompanySettings(companyOld, p.write.Company, deny, tel)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("render settings: %w", err)
+		}
+		companyDiff, err := maskedDiff(companyOutPath, companyOld, companyNew)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		files[companyOutPath] = companyNew
+		diffs = append(diffs, companyDiff)
+		warnings = companyWarnings
+	} else {
+		warnings = export.AlwaysWarnings()
 	}
-	companyNew, warnings, err := export.CompanySettings(companyOld, p.write.Company, deny, tel)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("render settings: %w", err)
-	}
-	companyDiff, err := maskedDiff(companyOutPath, companyOld, companyNew)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	files = map[string][]byte{companyOutPath: companyNew}
-	diffs = []string{companyDiff}
 	for _, repo := range slices.Sorted(maps.Keys(p.write.Repos)) {
 		rel, err := repoOutPath(repo)
 		if err != nil {

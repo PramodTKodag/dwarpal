@@ -91,7 +91,7 @@ func TestExportHistoryRemembersRemovalAcrossExports(t *testing.T) {
 	}
 
 	set := learnSet(suggestion("r", r), suggestion("s", s), suggestion("t", tRule))
-	p, err := planExport(set, existing, map[string]string{frontendRepo: "/repos/frontend"}, removed, nil, "")
+	p, err := planExport(set, existing, map[string]string{frontendRepo: "/repos/frontend"}, removed, nil, "", true)
 	if err != nil {
 		t.Fatal(err)
 	}

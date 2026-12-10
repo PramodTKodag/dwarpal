@@ -33,7 +33,7 @@ const (
 	managedOnlyKey  = "allowManagedPermissionRulesOnly"
 )
 
-// Warnings returned by CompanySettings. The last three apply to every export.
+// Warnings returned by CompanySettings. The last two apply to every export, company file or not.
 const (
 	warnManagedOnly = "The existing company file sets allowManagedPermissionRulesOnly, so Claude Code " +
 		"ignores every rule in repo .claude/settings.json files. Dwarpal kept the setting; remove it " +
@@ -83,12 +83,19 @@ func CompanySettings(existing []byte, floor rules.Set, deny []denylist.Entry, t 
 		return nil, nil, fmt.Errorf("company settings: %w", err)
 	}
 	warnings = append(warnings, envWarnings...)
-	warnings = append(warnings, warnServerManaged, warnNotSecurityBoundary, warnRepoRoot)
+	warnings = append(warnings, warnServerManaged)
+	warnings = append(warnings, AlwaysWarnings()...)
 	out, err = encode(root)
 	if err != nil {
 		return nil, nil, fmt.Errorf("company settings: %w", err)
 	}
 	return out, warnings, nil
+}
+
+// AlwaysWarnings are the warnings every export carries, last in the list: they concern the
+// repo rules as much as the company file, so an export without the company file keeps them.
+func AlwaysWarnings() []string {
+	return []string{warnNotSecurityBoundary, warnRepoRoot}
 }
 
 func validateTelemetry(t Telemetry) error {

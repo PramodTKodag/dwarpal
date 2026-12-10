@@ -75,12 +75,13 @@ type exportPlan struct {
 // planExport decides which suggestions an export writes. It drops a suggestion that learn's
 // human-removed gate blocks (learn.RemovedByHuman), so a set made before a removal was visible
 // cannot bring the rule back, and drops rules for repos with no local checkout. Each dropped
-// suggestion and each such repo gets one warning, and a missing company file gets one too.
+// suggestion and each such repo gets one warning, and a missing company file gets one too when
+// the export includes the company file.
 // Deny entries go only into proposed: the config governs them, so they are never recorded as
 // exported. Every written rule must read back as itself from the settings file (rules.Parse of
 // its text), or the plan is refused with a count only.
 func planExport(set learn.SuggestionSet, existing rules.Layers, checkouts map[string]string,
-	humanRemoved []rules.ScopedRule, deny []denylist.Entry, companyFile string,
+	humanRemoved []rules.ScopedRule, deny []denylist.Entry, companyFile string, includeCompany bool,
 ) (exportPlan, error) {
 	p := exportPlan{existing: existing, checkouts: checkouts, reported: set}
 	p.reported.Suggestions = nil
@@ -106,7 +107,7 @@ func planExport(set learn.SuggestionSet, existing rules.Layers, checkouts map[st
 			p.exported = p.exported.Add(r)
 		}
 	}
-	p.warnings = planWarnings(dropped, slices.Sorted(maps.Keys(undiscovered)), companyFile)
+	p.warnings = planWarnings(dropped, slices.Sorted(maps.Keys(undiscovered)), companyFile, includeCompany)
 	if err := requireCanonical(p.write); err != nil {
 		return exportPlan{}, err
 	}
@@ -115,8 +116,9 @@ func planExport(set learn.SuggestionSet, existing rules.Layers, checkouts map[st
 }
 
 // planWarnings lists, in order: suggestions dropped as human-removed (rules.CompareScoped
-// order), repos with suggestions but no checkout (sorted), and a missing company file.
-func planWarnings(dropped []rules.ScopedRule, undiscovered []string, companyFile string) []string {
+// order), repos with suggestions but no checkout (sorted), and, when the export includes the
+// company file, a missing --company-file.
+func planWarnings(dropped []rules.ScopedRule, undiscovered []string, companyFile string, includeCompany bool) []string {
 	var warnings []string
 	slices.SortFunc(dropped, rules.CompareScoped)
 	for _, r := range slices.Compact(dropped) {
@@ -127,7 +129,7 @@ func planWarnings(dropped []rules.ScopedRule, undiscovered []string, companyFile
 		warnings = append(warnings, fmt.Sprintf(
 			"Repo %s has suggestions but no checkout under --repos; its rules were not exported.", export.CodeSpan(repo)))
 	}
-	if companyFile == "" {
+	if includeCompany && companyFile == "" {
 		warnings = append(warnings, warnNoCompanyFile)
 	}
 	return warnings

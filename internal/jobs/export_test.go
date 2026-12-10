@@ -68,7 +68,7 @@ func TestExportWritesTreeByteIdenticalOnRerun(t *testing.T) {
 		suggestion("b1", repoAllow(backendRepo, "go test *")),
 	)
 	passReplay(t, st, setID)
-	opts := ExportOptions{Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out}
+	opts := ExportOptions{Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out, IncludeCompany: true}
 
 	res, err := Export(ctx, st, cfg, opts)
 	if err != nil {
@@ -136,6 +136,58 @@ func TestExportWritesTreeByteIdenticalOnRerun(t *testing.T) {
 	wantExported := rules.Layers{}.Add(companyAllow("git status *")).Add(repoAllow(frontendRepo, "npm test *"))
 	if diff := cmp.Diff(wantExported, rec.Exported, cmpopts.EquateEmpty()); diff != "" {
 		t.Errorf("recorded rules (-want +got):\n%s", diff)
+	}
+}
+
+// A solo export (IncludeCompany false) writes the repo files, diff.patch and report.md, and
+// none of the company file or the warnings about it. The deny list still takes part in the
+// fresh replay: it is just not written to a file.
+func TestExportWithoutCompanyWritesOnlyRepoFiles(t *testing.T) {
+	st, cfg, reposDir, out := exportFixture(t)
+	passReplay(t, st, saveSet(t, st,
+		suggestion("f1", repoAllow(frontendRepo, "npm test *")),
+		suggestion("b1", repoAllow(backendRepo, "go test *")),
+	))
+	res, err := Export(t.Context(), st, cfg, ExportOptions{Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff([]string{"diff.patch", "report.md", frontendSettingsPath}, res.Files); diff != "" {
+		t.Errorf("Files (-want +got):\n%s", diff)
+	}
+	tree := readTree(t, res.Dir)
+	if _, ok := tree[companyOutPath]; ok {
+		t.Error("solo export wrote the company file")
+	}
+	for _, text := range []string{"company/managed-settings.json", "OTEL_EXPORTER_OTLP", "aws configure"} {
+		if strings.Contains(tree[diffOutPath], text) {
+			t.Errorf("diff.patch mentions %q:\n%s", text, tree[diffOutPath])
+		}
+	}
+	for _, gone := range []string{"No --company-file given", "No ingest token was given", "Server-managed settings"} {
+		if hasWarning(res.Warnings, gone) || strings.Contains(tree[reportOutPath], gone) {
+			t.Errorf("solo export warns %q: %q", gone, res.Warnings)
+		}
+	}
+	wantWarnings := []string{
+		"Repo `github.com/acme/backend` has suggestions but no checkout under --repos; its rules were not exported.",
+		"Claude Code permission rules for Bash, Read and Edit are not a security boundary. Pair them with Claude Code sandboxing.",
+		"Repo rules in .claude/settings.json apply only when a Claude Code session starts at the repository root.",
+	}
+	if diff := cmp.Diff(wantWarnings, res.Warnings); diff != "" {
+		t.Errorf("Warnings (-want +got):\n%s", diff)
+	}
+}
+
+// The deny list is not written in a solo export, but it still takes part in the fresh replay: a
+// rejected force push that the written "git *" rule would allow is blocked only by the deny list,
+// so the export passes only while the deny list is in the proposed layers.
+func TestExportWithoutCompanyStillReplaysAgainstTheDenyList(t *testing.T) {
+	st, cfg, reposDir, out := exportFixture(t)
+	passReplay(t, st, saveSet(t, st, suggestion("f1", repoAllow(frontendRepo, "git *"))))
+	upsert(t, st, rejectedBash("toolu_d", "u1", frontendRepo, "git push --force origin main"))
+	if _, err := Export(t.Context(), st, cfg, ExportOptions{Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out}); err != nil {
+		t.Fatalf("Export: %v", err)
 	}
 }
 
@@ -245,7 +297,7 @@ func TestExportPutsTokenOnlyInCompanyFile(t *testing.T) {
 	writeFile(t, tokenFile, "dwp_secret_token\n")
 
 	res, err := Export(t.Context(), st, cfg, ExportOptions{
-		Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out, IngestTokenFile: tokenFile,
+		Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out, IngestTokenFile: tokenFile, IncludeCompany: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -290,7 +342,7 @@ func TestExportMasksCompanyEnvSecrets(t *testing.T) {
 			writeFile(t, company, `{"env": {"OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer `+oldToken+`",`+
 				`"HTTPS_PROXY": "http://ops:`+proxySecret+`@proxy.internal:3128"},`+
 				`"permissions": {"deny": ["Bash(sudo *)"]}}`+"\n")
-			opts := ExportOptions{Options: Options{ReposDir: reposDir, CompanyFile: company, Now: jobNow}, OutDir: out}
+			opts := ExportOptions{Options: Options{ReposDir: reposDir, CompanyFile: company, Now: jobNow}, OutDir: out, IncludeCompany: true}
 			if token != "" {
 				opts.IngestTokenFile = filepath.Join(t.TempDir(), "ingest-token")
 				writeFile(t, opts.IngestTokenFile, token+"\n")
@@ -332,7 +384,7 @@ func TestExportRejectsEmptyTokenFile(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "ingest-token")
 	writeFile(t, tokenFile, " \n")
 	_, err := Export(t.Context(), st, cfg, ExportOptions{
-		Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out, IngestTokenFile: tokenFile,
+		Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out, IngestTokenFile: tokenFile, IncludeCompany: true,
 	})
 	if !errors.Is(err, ErrEmptyIngestToken) {
 		t.Fatalf("err = %v, want ErrEmptyIngestToken", err)
@@ -383,7 +435,7 @@ func TestExportRefusesUnsafeInputFiles(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			st, cfg, reposDir, out := exportFixture(t)
 			passReplay(t, st, saveSet(t, st, suggestion("f1", repoAllow(frontendRepo, "npm test *"))))
-			opts := ExportOptions{Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out}
+			opts := ExportOptions{Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out, IncludeCompany: true}
 			setup(t, reposDir, &opts)
 			err := errWithin(t, func() error {
 				_, err := Export(t.Context(), st, cfg, opts)
@@ -478,7 +530,7 @@ func TestExportShortTokenDoesNotCorruptDiff(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "ingest-token")
 	writeFile(t, tokenFile, "dwp_a\n")
 	res, err := Export(t.Context(), st, cfg, ExportOptions{
-		Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out, IngestTokenFile: tokenFile,
+		Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out, IngestTokenFile: tokenFile, IncludeCompany: true,
 	})
 	if err != nil {
 		t.Fatal(err)
