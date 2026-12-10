@@ -456,3 +456,82 @@ func TestMaskTopLevelRawRefusesLikeMaskEnvSecretsRaw(t *testing.T) {
 		}
 	}
 }
+
+func TestMaskNestedCommandsRawMasksStatusLineAndHookCommands(t *testing.T) {
+	in := "{\n" +
+		"  \"hooks\": {\n" +
+		"    \"PreToolUse\": [\n" +
+		"      {\"matcher\": \"Bash\", \"hooks\": [\n" +
+		"        {\"type\": \"command\", \"command\" :  \"check --token s3cret-one\", \"timeout\": 5},\n" +
+		"        {\"type\": \"command\", \"command\": \"audit s3cret-two\"}\n" +
+		"      ]},\n" +
+		"      {\"hooks\": [{\"type\": \"command\", \"command\": \"lint s3cret-three\"}]}\n" +
+		"    ],\n" +
+		"    \"Stop\": [{\"hooks\": [{\"command\": \"notify s3cret-four\"}]}]\n" +
+		"  },\n" +
+		"  \"statusLine\": {\"type\": \"command\", \"command\": \"line s3cret-five\", \"padding\": 0},\n" +
+		"  \"model\": \"opus\"\n" +
+		"}\n"
+	want := "{\n" +
+		"  \"hooks\": {\n" +
+		"    \"PreToolUse\": [\n" +
+		"      {\"matcher\": \"Bash\", \"hooks\": [\n" +
+		"        {\"type\": \"command\", \"command\" :  \"***\", \"timeout\": 5},\n" +
+		"        {\"type\": \"command\", \"command\": \"***\"}\n" +
+		"      ]},\n" +
+		"      {\"hooks\": [{\"type\": \"command\", \"command\": \"***\"}]}\n" +
+		"    ],\n" +
+		"    \"Stop\": [{\"hooks\": [{\"command\": \"***\"}]}]\n" +
+		"  },\n" +
+		"  \"statusLine\": {\"type\": \"command\", \"command\": \"***\", \"padding\": 0},\n" +
+		"  \"model\": \"opus\"\n" +
+		"}\n"
+	got, err := MaskNestedCommandsRaw([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(want, string(got)); diff != "" {
+		t.Fatalf("masked (-want +got):\n%s", diff)
+	}
+}
+
+// Only statusLine.command and hooks.<Event>[].hooks[].command are covered; other shapes stay as is.
+func TestMaskNestedCommandsRawLeavesOtherShapes(t *testing.T) {
+	for _, in := range []string{
+		`{"command":"top s3cret","other":{"command":"nested s3cret"}}`,
+		`{"statusLine":"plain s3cret","hooks":"plain s3cret"}`,
+		`{"statusLine":["command","s3cret"],"hooks":["s3cret"]}`,
+		`{"statusLine":{"padding":0,"text":{"command":"deeper s3cret"}}}`,
+		`{"hooks":{"PreToolUse":{"hooks":[{"command":"not-in-array s3cret"}]},"Stop":["s3cret"]}}`,
+		`{"hooks":{"Stop":[{"matcher":"s3cret","command":"group-level s3cret","hooks":"s3cret"}]}}`,
+		`{"hooks":{"Stop":[{"hooks":["s3cret",{"type":"command"},{"cmd":"s3cret"}]}]}}`,
+		`{"env":{"statusLine":{"command":"in env s3cret"}}}`,
+	} {
+		got, err := MaskNestedCommandsRaw([]byte(in))
+		if err != nil || string(got) != in {
+			t.Errorf("%s -> %s, %v; want it unchanged", in, got, err)
+		}
+	}
+}
+
+func TestMaskNestedCommandsRawMasksAnyValueType(t *testing.T) {
+	got, err := MaskNestedCommandsRaw([]byte(`{"statusLine":{"command":["a","s3cret"]},"hooks":{"E":[{"hooks":[{"command":{"x":1}}]}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"statusLine":{"command":"***"},"hooks":{"E":[{"hooks":[{"command":"***"}]}]}}`; string(got) != want {
+		t.Fatalf("masked %s, want %s", got, want)
+	}
+}
+
+func TestMaskNestedCommandsRawRefusesLikeMaskTopLevelRaw(t *testing.T) {
+	if got, err := MaskNestedCommandsRaw(nil); got != nil || err != nil {
+		t.Fatalf("MaskNestedCommandsRaw(nil) = %q, %v; want nil, nil", got, err)
+	}
+	for _, in := range []string{`{"statusLine":{"command":"SECRET-VALUE"},}`, `{"a":"SECRET-VALUE"} x`, `["SECRET-VALUE"]`} {
+		_, err := MaskNestedCommandsRaw([]byte(in))
+		if !errors.Is(err, ErrInvalidSettings) || strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("%q: err = %v, want ErrInvalidSettings without the value", in, err)
+		}
+	}
+}

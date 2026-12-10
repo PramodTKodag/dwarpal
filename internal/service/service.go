@@ -26,6 +26,7 @@ var (
 	ErrNotInstalled  = errors.New("no dwarpal service unit is installed")
 	ErrNoHome        = errors.New("HOME is not an absolute path")
 	ErrUnitSymlink   = errors.New("the unit path is a symlink; replace it with a regular file or remove it")
+	ErrUnitDiffers   = errors.New("a different dwarpal service unit already exists; run dwarpal service uninstall first")
 )
 
 // Spec are the inputs of a unit. Paths are absolute.
@@ -45,6 +46,14 @@ type Unit struct {
 	EnableCommand  string
 	DisableCommand string
 	enabledLink    string // systemd: present while the unit is enabled
+}
+
+// Supported reports ErrUnsupportedOS unless a unit can be built for goos.
+func Supported(goos string) error {
+	if goos != "darwin" && goos != "linux" {
+		return ErrUnsupportedOS
+	}
+	return nil
 }
 
 // New builds the unit for s.GOOS.
@@ -159,32 +168,71 @@ func systemdQuote(s string) string {
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// unitFileError drops the path an *fs.PathError carries and keeps its cause, so errors never
-// name a path (same pattern as jobs.exportError).
+// unitFileError drops the paths an *fs.PathError or *os.LinkError carries and keeps the cause, so
+// errors never name a path (same pattern as jobs.exportError).
 func unitFileError(op string, err error) error {
 	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
 		err = fmt.Errorf("%s: %w", pathErr.Op, pathErr.Err)
 	}
+	if linkErr, ok := errors.AsType[*os.LinkError](err); ok {
+		err = fmt.Errorf("%s: %w", linkErr.Op, linkErr.Err)
+	}
 	return fmt.Errorf("%s: unit file: %w", op, err)
 }
 
-// Install writes the unit file (0644; it holds no secrets). It reports false when the file
-// already has this content. A symlink at the unit path is refused: writing through it would
-// change a file elsewhere, and replacing it would break the user's link.
+// Install writes the unit file (0644; it holds no secrets) through a temp file and a rename, so a
+// reader never sees a half-written unit. It reports false when the file already has this content.
+// A different existing unit is refused (ErrUnitDiffers): it may be hand-edited or belong to another
+// binary, and the user removes it with service uninstall. A symlink at the unit path is refused too:
+// writing through it would change a file elsewhere, and replacing it would break the user's link.
 func Install(u Unit) (changed bool, err error) {
 	if info, err := os.Lstat(u.Path); err == nil && info.Mode()&fs.ModeSymlink != 0 {
 		return false, ErrUnitSymlink
 	}
-	if old, err := os.ReadFile(u.Path); err == nil && bytes.Equal(old, u.Content) {
+	switch old, err := os.ReadFile(u.Path); {
+	case err == nil && bytes.Equal(old, u.Content):
 		return false, nil
+	case err == nil:
+		return false, ErrUnitDiffers
+	case !errors.Is(err, fs.ErrNotExist):
+		return false, unitFileError("service install", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(u.Path), 0o700); err != nil {
 		return false, unitFileError("service install", err)
 	}
-	if err := os.WriteFile(u.Path, u.Content, 0o644); err != nil { //nolint:gosec // G306: a unit file holds no secrets and the service manager reads it
+	if err := writeUnitAtomic(u.Path, u.Content); err != nil {
 		return false, unitFileError("service install", err)
 	}
 	return true, nil
+}
+
+// writeUnitAtomic writes data (0644) to a temp file beside path, syncs it and renames it over path.
+// The mode is 0644 because a unit holds no secrets and the service manager reads it. The temp file
+// is removed when any step fails.
+func writeUnitAtomic(path string, data []byte) (err error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+	if err = tmp.Chmod(0o644); err != nil {
+		return err
+	}
+	if _, err = tmp.Write(data); err != nil {
+		return err
+	}
+	if err = tmp.Sync(); err != nil {
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // Uninstall removes the unit file. A systemd unit that is still enabled is refused, because

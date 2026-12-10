@@ -13,6 +13,9 @@ import (
 )
 
 func TestServiceInstallWritesUnitAndPrintsCommand(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("service install refuses root")
+	}
 	env, dirs := initedHome(t)
 	r := runCLI(t, env, "service", "install")
 	if r.err != nil {
@@ -41,6 +44,9 @@ func TestServiceInstallWritesUnitAndPrintsCommand(t *testing.T) {
 }
 
 func TestServiceUninstallRemovesUnitAndPrintsStopCommand(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("service install refuses root")
+	}
 	env, _ := initedHome(t)
 	if r := runCLI(t, env, "service", "install"); r.err != nil {
 		t.Fatalf("install: %v\n%s", r.err, r.stderr)
@@ -67,5 +73,53 @@ func TestServiceUnitForUnsupportedOS(t *testing.T) {
 	env := map[string]string{configEnv: filepath.Join(t.TempDir(), "dwarpal.yaml")}
 	if _, err := testGlobals("windows", env).serviceUnitFor("windows"); !errors.Is(err, service.ErrUnsupportedOS) {
 		t.Fatalf("err = %v, want ErrUnsupportedOS", err)
+	}
+}
+
+func TestServiceInstallRefusesRoot(t *testing.T) {
+	env, _ := initedHome(t)
+	g := testGlobals(runtime.GOOS, env)
+	u, err := g.serviceUnitFor(runtime.GOOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.runServiceInstall(runtime.GOOS, 0); !errors.Is(err, errServiceAsRoot) {
+		t.Fatalf("install as root = %v, want errServiceAsRoot", err)
+	}
+	notExist(t, u.Path, "unit file")
+	if err := g.runServiceInstall(runtime.GOOS, 501); err != nil {
+		t.Fatalf("install as a regular user: %v", err)
+	}
+}
+
+func TestServiceInstallOnWindowsIsUnsupportedBeforeConfigAndRoot(t *testing.T) {
+	missingConfig := map[string]string{configEnv: filepath.Join(t.TempDir(), "missing", "dwarpal.yaml")}
+	for name, env := range map[string]map[string]string{"missing config": missingConfig, "no config at all": {}} {
+		for _, euid := range []int{0, -1, 501} {
+			if err := testGlobals("windows", env).runServiceInstall("windows", euid); !errors.Is(err, service.ErrUnsupportedOS) {
+				t.Errorf("%s, euid %d: err = %v, want ErrUnsupportedOS", name, euid, err)
+			}
+		}
+	}
+}
+
+func TestServiceInstallRefusesDifferentUnit(t *testing.T) {
+	env, _ := initedHome(t)
+	g := testGlobals(runtime.GOOS, env)
+	u, err := g.serviceUnitFor(runtime.GOOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(u.Path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(u.Path, []byte("someone else's unit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.runServiceInstall(runtime.GOOS, 501); !errors.Is(err, service.ErrUnitDiffers) {
+		t.Fatalf("install over a different unit = %v, want ErrUnitDiffers", err)
+	}
+	if got, _ := os.ReadFile(u.Path); string(got) != "someone else's unit\n" {
+		t.Fatalf("the existing unit was touched: %q", got)
 	}
 }

@@ -38,7 +38,7 @@ func TestReportRunsSuggestReplayExport(t *testing.T) {
 // Text of the export warnings the report tests look for, and the company file's path.
 const (
 	companyFilePath = "company/managed-settings.json"
-	warnNoCompany   = "No --company-file given"
+	warnNoCompany   = "No existing company file was merged"
 	warnNoToken     = "No ingest token was given"
 	warnServer      = "Server-managed settings outrank MDM"
 	warnBoundary    = "are not a security boundary"

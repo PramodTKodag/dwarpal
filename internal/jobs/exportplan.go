@@ -21,10 +21,11 @@ import (
 // or a fresh replay of the rules being written no longer passes.
 var ErrReplayNotPassed = errors.New("latest replay of the current suggestion set has not passed")
 
-// warnNoCompanyFile is shown when export builds the company file without --company-file.
-const warnNoCompanyFile = "No --company-file given: the company file was generated from scratch; " +
-	"deploying it replaces any existing managed settings. Without it, Dwarpal cannot detect rules " +
-	"a human removed from the company file."
+// warnNoCompanyFile is shown when the company file is built without merging an existing one. The
+// text names no flag: export takes --company-file, report --company does not.
+const warnNoCompanyFile = "No existing company file was merged: the company file was generated from scratch; " +
+	"deploying it replaces any existing managed settings. Without an existing file, Dwarpal cannot " +
+	"detect rules a human removed from the company file."
 
 // replayedSet returns the latest suggestion set and its ID once the latest replay of that set
 // passed. It fails closed: no set, a set never replayed, or a failed latest replay all return

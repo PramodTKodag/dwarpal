@@ -141,7 +141,7 @@ func TestPlanExport(t *testing.T) {
 	wantWarnings := []string{
 		"Rule repo `github.com/acme/frontend` allow `Bash(npm run lint *)` was not exported: a human removed the same rule after an earlier export, and Dwarpal does not add it again.",
 		"Repo `github.com/acme/backend` has suggestions but no checkout under --repos; its rules were not exported.",
-		"No --company-file given: the company file was generated from scratch; deploying it replaces any existing managed settings. Without it, Dwarpal cannot detect rules a human removed from the company file.",
+		"No existing company file was merged: the company file was generated from scratch; deploying it replaces any existing managed settings. Without an existing file, Dwarpal cannot detect rules a human removed from the company file.",
 	}
 	if diff := cmp.Diff(wantWarnings, p.warnings); diff != "" {
 		t.Errorf("warnings (-want +got):\n%s", diff)
