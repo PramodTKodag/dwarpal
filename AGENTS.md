@@ -20,7 +20,7 @@ Terms: `docs/glossary.md` (use them exactly).
 
 - Core packages are pure: no I/O, no `time.Now`, no randomness, no processes. Pass values in.
   Core: `toolcall`, `bashcmd`, `rules`, `redact`, `repopath`, `denylist`, `learn`, `replay`, `export`, `clientsetup`.
-- Effects live only in shell packages: `config`, `store`, `ingest`, `jobs`, `cmd/dwarpal`.
+- Effects live only in shell packages: `config`, `store`, `ingest`, `jobs`, `service`, `cmd/dwarpal`.
 - Import directions are fixed in `internal/archtest`. A new package must be added to its table
   by the owner. If archtest blocks you, stop and ask.
 - Only `store` imports `database/sql`. Only `ingest` and `cmd/dwarpal` import `net/http`.
