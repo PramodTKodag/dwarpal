@@ -143,7 +143,7 @@ The exports now sit in `~/dwarpal-exports/export-<timestamp>/`, owned by you, st
   ```
 
   Earlier runs stay as they are. A run that fails removes its temporary `.tmp-*` folder, so it never leaves a partial export.
-  `dwarpal report` is the solo shortcut: it writes this folder without `company/` and without the warnings about the company file. `dwarpal report --company` writes the company file as `export` does.
+  `dwarpal report` is the solo shortcut: it writes this folder without `company/` and without the warnings about the company file. It skips rules that apply company-wide, with one warning each, because they have no file to go into; `report --company` includes them. `dwarpal report --company` writes the company file as `export` does.
 - To put the ingest token into the company file, mount it read-only and pass `--ingest-token-file`:
 
   ```sh
