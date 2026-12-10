@@ -29,8 +29,10 @@ func newDoctorCmd(g *globals) *cobra.Command {
 	return &cobra.Command{
 		Use:   "doctor",
 		Short: "Check that the server, token, client settings and events are in place (read-only)",
-		Long: "Reads only: it writes no file and creates no directory. It prints generic findings, " +
-			"never the token, a settings value or a path. Exit 0 when nothing failed (warnings allowed), 1 otherwise.",
+		Long: "Changes nothing and writes no data: it opens the databases read-only and creates no directory. " +
+			"While the server is stopped, SQLite may create its own 0600 -wal and -shm files next to the databases. " +
+			"It prints generic findings and never the token or a settings value; an error about the config file can name its path. " +
+			"Exit 0 when nothing failed (warnings allowed), 1 otherwise.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return g.runDoctor(cmd.Context()) },
 	}
