@@ -71,11 +71,12 @@ func NewPlan(in Input) (Plan, error) {
 }
 
 // commandKeys are top-level settings keys whose values are commands that may embed credentials.
-// A diff never shows them, so a neighbouring line cannot leak one.
+// A diff never shows them, so a neighbouring line cannot leak one. The nested commands
+// statusLine.command and hooks.<Event>[].hooks[].command are masked the same way (maskSettings).
 var commandKeys = []string{"apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh"}
 
 // MaskedDiff is a unified diff of two settings files as they are on disk. Every secret env value,
-// every command key and an old HelperKey value that the new file replaces is masked in place;
+// every command key, the statusLine and hook commands and an old HelperKey value that the new file replaces is masked in place;
 // the new HelperKey value is shown. old nil means the file is new.
 func MaskedDiff(old, new []byte) (string, error) {
 	oldKeys := commandKeys
@@ -93,13 +94,17 @@ func MaskedDiff(old, new []byte) (string, error) {
 	return export.UnifiedDiff(diffPath, oldMasked, newMasked), nil
 }
 
-// maskSettings masks the secret env values and the values of the given top-level keys.
+// maskSettings masks the secret env values, the values of the given top-level keys and the nested
+// commands export.MaskNestedCommandsRaw covers (statusLine.command and the hook commands).
 func maskSettings(settings []byte, keys []string) ([]byte, error) {
 	masked, err := export.MaskEnvSecretsRaw(settings)
 	if err != nil {
 		return nil, err
 	}
-	return export.MaskTopLevelRaw(masked, keys...)
+	if masked, err = export.MaskTopLevelRaw(masked, keys...); err != nil {
+		return nil, err
+	}
+	return export.MaskNestedCommandsRaw(masked)
 }
 
 // sameHelper reports whether both files hold the same HelperKey string, so the diff may show it.

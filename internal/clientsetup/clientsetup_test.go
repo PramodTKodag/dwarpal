@@ -129,6 +129,62 @@ func TestNewPlanDiffMasksReplacedHelperAndCommandKeys(t *testing.T) {
 	}
 }
 
+const (
+	statusLineSecret = "statusline-s3cret"
+	hookSecret       = "hook-s3cret"
+	newHookSecret    = "new-hook-s3cret"
+)
+
+// settingsWithNestedCommands hand-writes a status line and a hook whose commands embed secrets.
+const settingsWithNestedCommands = `{
+  "model": "opus",
+  "statusLine": {"type": "command", "command": "line ` + statusLineSecret + `"},
+  "hooks": {
+    "PreToolUse": [
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "check ` + hookSecret + `"}]}
+    ]
+  }
+}
+`
+
+func TestMaskedDiffMasksNestedCommandsOnBothSides(t *testing.T) {
+	newSettings := strings.ReplaceAll(settingsWithNestedCommands, `"model": "opus"`, `"model": "sonnet"`)
+	newSettings = strings.ReplaceAll(newSettings, hookSecret, newHookSecret)
+	diff, err := MaskedDiff([]byte(settingsWithNestedCommands), []byte(newSettings))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{statusLineSecret, hookSecret, newHookSecret} {
+		if strings.Contains(diff, secret) {
+			t.Fatalf("diff shows a nested command:\n%s", diff)
+		}
+	}
+	for _, want := range []string{`-  "model": "opus",`, `+  "model": "sonnet",`} {
+		if !strings.Contains(diff, want) {
+			t.Fatalf("diff lost a change (%s):\n%s", want, diff)
+		}
+	}
+	// Masking keeps line positions, so the two command lines are context, not changes.
+	for _, line := range strings.Split(diff, "\n") {
+		if strings.Contains(line, `"command"`) && (strings.HasPrefix(line, "-") || strings.HasPrefix(line, "+")) {
+			t.Fatalf("a masked command line shows as changed: %s\n%s", line, diff)
+		}
+	}
+}
+
+func TestNewPlanDiffMasksNestedCommands(t *testing.T) {
+	p, err := NewPlan(Input{Existing: []byte(settingsWithNestedCommands), Endpoint: endpoint, HelperCommand: helper})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(p.Diff, statusLineSecret) || strings.Contains(p.Diff, hookSecret) {
+		t.Fatalf("diff shows a nested command:\n%s", p.Diff)
+	}
+	if !strings.Contains(string(p.New), hookSecret) || !strings.Contains(string(p.New), statusLineSecret) {
+		t.Fatalf("the written settings lost a nested command:\n%s", p.New)
+	}
+}
+
 func TestNewPlanDiffShowsUnchangedHelper(t *testing.T) {
 	in := []byte(`{"otelHeadersHelper":"` + helper + `"}`)
 	p, err := NewPlan(Input{Existing: in, Endpoint: endpoint, HelperCommand: helper})

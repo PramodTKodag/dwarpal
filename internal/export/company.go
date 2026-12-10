@@ -266,6 +266,118 @@ func MaskTopLevelRaw(settings []byte, keys ...string) ([]byte, error) {
 	return maskSpans(settings, spans), nil
 }
 
+// MaskNestedCommandsRaw replaces, in place, the command values Claude Code runs from two nested
+// places and keeps every other byte: statusLine.command and, for every event under hooks, each
+// hooks.<Event>[].hooks[].command. No other nested shape is covered. A value of another shape than
+// expected (a string where an object belongs, a missing key) is left alone. nil or
+// JSON-whitespace-only input is returned as is. Errors never carry a value.
+func MaskNestedCommandsRaw(settings []byte) ([]byte, error) {
+	if len(bytes.Trim(settings, jsonWhitespace)) == 0 {
+		return settings, nil
+	}
+	if _, err := parseObject(settings); err != nil { // one parser decides what is valid
+		return nil, fmt.Errorf("mask nested commands: %w", err)
+	}
+	statusLine, err := walkSpans(settings, member("statusLine"), member("command"))
+	if err != nil {
+		return nil, fmt.Errorf("mask nested commands: %w", err)
+	}
+	hooks, err := walkSpans(settings, member("hooks"), eachMember(), eachElement(), member("hooks"), eachElement(), member("command"))
+	if err != nil {
+		return nil, fmt.Errorf("mask nested commands: %w", err)
+	}
+	spans := append(statusLine, hooks...)
+	slices.SortFunc(spans, func(a, b [2]int) int { return a[0] - b[0] }) // maskSpans needs file order
+	return maskSpans(settings, spans), nil
+}
+
+// spanStep maps the byte range of one value to the byte ranges of its children it selects.
+// Values of another shape select nothing.
+type spanStep func(data []byte, from [2]int) ([][2]int, error)
+
+// walkSpans follows steps from the top-level object of data and returns the ranges it reaches.
+// data has passed parseObject.
+func walkSpans(data []byte, steps ...spanStep) ([][2]int, error) {
+	spans := [][2]int{{0, len(data)}}
+	for _, step := range steps {
+		var next [][2]int
+		for _, sp := range spans {
+			found, err := step(data, sp)
+			if err != nil {
+				return nil, err
+			}
+			next = append(next, found...)
+		}
+		spans = next
+	}
+	return spans, nil
+}
+
+// member selects the value of key in an object.
+func member(key string) spanStep { return members(func(k string) bool { return k == key }) }
+
+// eachMember selects every value of an object.
+func eachMember() spanStep { return members(func(string) bool { return true }) }
+
+func members(match func(key string) bool) spanStep {
+	return func(data []byte, from [2]int) ([][2]int, error) {
+		dec, ok := openContainer(data, from, '{')
+		if !ok {
+			return nil, nil
+		}
+		var spans [][2]int
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return nil, syntaxError(dec)
+			}
+			var value json.RawMessage
+			if err := dec.Decode(&value); err != nil {
+				return nil, syntaxError(dec)
+			}
+			if key, _ := keyTok.(string); match(key) {
+				end := from[0] + int(dec.InputOffset())
+				spans = append(spans, [2]int{end - len(value), end})
+			}
+		}
+		return spans, nil
+	}
+}
+
+// eachElement selects every element of an array.
+func eachElement() spanStep {
+	return func(data []byte, from [2]int) ([][2]int, error) {
+		dec, ok := openContainer(data, from, '[')
+		if !ok {
+			return nil, nil
+		}
+		var spans [][2]int
+		for dec.More() {
+			var value json.RawMessage
+			if err := dec.Decode(&value); err != nil {
+				return nil, syntaxError(dec)
+			}
+			end := from[0] + int(dec.InputOffset())
+			spans = append(spans, [2]int{end - len(value), end})
+		}
+		return spans, nil
+	}
+}
+
+// openContainer returns a decoder positioned inside the value at from, when that value starts
+// with open ('{' or '['). Offsets the decoder reports are relative to from[0].
+func openContainer(data []byte, from [2]int, open byte) (*json.Decoder, bool) {
+	value := data[from[0]:from[1]]
+	if first := bytes.TrimLeft(value, jsonWhitespace); len(first) == 0 || first[0] != open {
+		return nil, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(value))
+	if _, err := dec.Token(); err != nil { // the opening delimiter
+		return nil, false
+	}
+	return dec, true
+}
+
 // maskSpans replaces each byte range of settings, in order, with the masked value.
 func maskSpans(settings []byte, spans [][2]int) []byte {
 	out := make([]byte, 0, len(settings))
