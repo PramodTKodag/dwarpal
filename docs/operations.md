@@ -143,7 +143,7 @@ The exports now sit in `~/dwarpal-exports/export-<timestamp>/`, owned by you, st
   ```
 
   Earlier runs stay as they are. A run that fails removes its temporary `.tmp-*` folder, so it never leaves a partial export.
-  `dwarpal report` is the solo shortcut: it writes this folder without `company/` and without the warnings about the company file. It skips rules that apply company-wide, with one warning each, because they have no file to go into; `report --company` includes them. `dwarpal report --company` writes the company file as `export` does.
+- `dwarpal report` is the solo shortcut for this folder. It writes the repo files, `report.md` and `diff.patch`, with no `company/` and no company-file warnings. With no company file to carry the deny list, it merges the deny list (built-ins, `deny_list.extra_file`, minus `deny_list.disable`) into `permissions.deny` of every repo file it writes, and `diff.patch` shows it. Merging never removes an entry, so turning a deny entry off later does not take it out of repo files already written. Rules that apply company-wide are skipped, with one warning each. `dwarpal report --company` is the team opt-in: it adds the company file and those rules, and keeps the deny list out of the repo files. It has no `--company-file`, so it always builds the company file from scratch and warns about it.
 - To put the ingest token into the company file, mount it read-only and pass `--ingest-token-file`:
 
   ```sh
