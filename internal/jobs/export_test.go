@@ -179,6 +179,41 @@ func TestExportWithoutCompanyWritesOnlyRepoFiles(t *testing.T) {
 	}
 }
 
+// A promoted company rule is skipped in a solo export: not in any file, not under "Rules added",
+// not recorded as exported; the warning says how to include it.
+func TestExportWithoutCompanySkipsCompanyRules(t *testing.T) {
+	st, cfg, reposDir, out := exportFixture(t)
+	passReplay(t, st, saveSet(t, st,
+		suggestion("c1", companyAllow("git status *")),
+		suggestion("f1", repoAllow(frontendRepo, "npm test *")),
+	))
+	res, err := Export(t.Context(), st, cfg, ExportOptions{Options: Options{ReposDir: reposDir, Now: jobNow}, OutDir: out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := readTree(t, res.Dir)
+	if strings.Contains(tree[frontendSettingsPath], "git status") {
+		t.Errorf("company rule leaked into the repo file:\n%s", tree[frontendSettingsPath])
+	}
+	if strings.Contains(tree[diffOutPath], "git status") {
+		t.Errorf("company rule leaked into diff.patch:\n%s", tree[diffOutPath])
+	}
+	rulesAdded := strings.Split(strings.Split(tree[reportOutPath], "## Rules added")[1], "## Deny-list conflicts")[0]
+	if strings.Contains(rulesAdded, "git status") || !strings.Contains(rulesAdded, "npm test") {
+		t.Errorf("Rules added = %s; want the repo rule only", rulesAdded)
+	}
+	if !hasWarning(res.Warnings, "Run dwarpal report --company to include company-wide rules") {
+		t.Errorf("no company-skipped warning in %q", res.Warnings)
+	}
+	rec, err := st.LatestExport(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(rec.Exported.Rules(), companyAllow("git status *")) {
+		t.Errorf("company rule recorded as exported: %v", rec.Exported.Rules())
+	}
+}
+
 // The deny list is not written in a solo export, but it still takes part in the fresh replay: a
 // rejected force push that the written "git *" rule would allow is blocked only by the deny list,
 // so the export passes only while the deny list is in the proposed layers.

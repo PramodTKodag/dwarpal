@@ -173,6 +173,47 @@ func TestPlanExportWithoutCompanyOmitsScratchWarning(t *testing.T) {
 	}
 }
 
+// A company-scope suggestion has no file to go into in a solo export: it is skipped with a
+// warning and is not written, reported, recorded as exported or replayed. The same suggestion in
+// a team export is written as before.
+func TestPlanExportSkipsCompanyRulesWithoutCompanyFile(t *testing.T) {
+	company := companyAllow("git status *")
+	repo := repoAllow(frontendRepo, "npm test *")
+	set := learnSet(suggestion("c1", company), suggestion("f1", repo))
+	checkouts := map[string]string{frontendRepo: "/repos/frontend"}
+
+	solo, err := planExport(set, rules.Layers{}, checkouts, nil, nil, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string][]rules.ScopedRule{
+		"write": solo.write.Rules(), "exported": solo.exported.Rules(), "proposed": solo.proposed.Rules(),
+	} {
+		if slices.Contains(got, company) || !slices.Contains(got, repo) {
+			t.Errorf("solo %s = %v; want the repo rule and not the company rule", name, got)
+		}
+	}
+	if len(solo.reported.Suggestions) != 1 || solo.reported.Suggestions[0].Rule != repo {
+		t.Errorf("solo reported = %v, want only the repo suggestion", solo.reported.Suggestions)
+	}
+	wantWarnings := []string{
+		"Rule company allow `Bash(git status *)` was not exported: it applies company-wide, and a solo report " +
+			"writes no company file. Run dwarpal report --company to include company-wide rules.",
+	}
+	if diff := cmp.Diff(wantWarnings, solo.warnings); diff != "" {
+		t.Errorf("solo warnings (-want +got):\n%s", diff)
+	}
+
+	team, err := planExport(set, rules.Layers{}, checkouts, nil, nil, "company.json", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(team.write.Rules(), company) || !slices.Contains(team.exported.Rules(), company) || len(team.warnings) != 0 {
+		t.Errorf("team write = %v, exported = %v, warnings = %q; want the company rule written and no warning",
+			team.write.Rules(), team.exported.Rules(), team.warnings)
+	}
+}
+
 // A set made before a removal was visible must not bring the rule back in a broader form. The
 // planner blocks what learn blocks: the same scope and rule in any behavior, and a company rule
 // whose text a human removed from any repo file.

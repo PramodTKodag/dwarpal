@@ -76,7 +76,9 @@ type exportPlan struct {
 // human-removed gate blocks (learn.RemovedByHuman), so a set made before a removal was visible
 // cannot bring the rule back, and drops rules for repos with no local checkout. Each dropped
 // suggestion and each such repo gets one warning, and a missing company file gets one too when
-// the export includes the company file.
+// the export includes the company file. Without the company file, a company-scope suggestion has
+// no file to go into: it is skipped with a warning, so it is neither written, reported, recorded
+// as exported nor replayed.
 // Deny entries go only into proposed: the config governs them, so they are never recorded as
 // exported. Every written rule must read back as itself from the settings file (rules.Parse of
 // its text), or the plan is refused with a count only.
@@ -89,12 +91,16 @@ func planExport(set learn.SuggestionSet, existing rules.Layers, checkouts map[st
 	for _, r := range existing.Rules() {
 		present[r] = true
 	}
-	var dropped []rules.ScopedRule
+	var dropped, companyWide []rules.ScopedRule
 	undiscovered := map[string]bool{}
 	for _, s := range set.Suggestions {
 		r := s.Rule
 		if learn.RemovedByHuman(humanRemoved, r) {
 			dropped = append(dropped, r)
+			continue
+		}
+		if r.Scope.Kind == rules.ScopeCompany && !includeCompany {
+			companyWide = append(companyWide, r)
 			continue
 		}
 		if _, ok := checkouts[r.Scope.Repo]; r.Scope.Kind == rules.ScopeRepo && !ok {
@@ -107,7 +113,7 @@ func planExport(set learn.SuggestionSet, existing rules.Layers, checkouts map[st
 			p.exported = p.exported.Add(r)
 		}
 	}
-	p.warnings = planWarnings(dropped, slices.Sorted(maps.Keys(undiscovered)), companyFile, includeCompany)
+	p.warnings = planWarnings(dropped, companyWide, slices.Sorted(maps.Keys(undiscovered)), companyFile, includeCompany)
 	if err := requireCanonical(p.write); err != nil {
 		return exportPlan{}, err
 	}
@@ -116,14 +122,19 @@ func planExport(set learn.SuggestionSet, existing rules.Layers, checkouts map[st
 }
 
 // planWarnings lists, in order: suggestions dropped as human-removed (rules.CompareScoped
-// order), repos with suggestions but no checkout (sorted), and, when the export includes the
-// company file, a missing --company-file.
-func planWarnings(dropped []rules.ScopedRule, undiscovered []string, companyFile string, includeCompany bool) []string {
+// order), company-scope suggestions skipped for want of a company file, repos with suggestions but
+// no checkout (sorted), and, when the export includes the company file, a missing --company-file.
+func planWarnings(dropped, companyWide []rules.ScopedRule, undiscovered []string, companyFile string, includeCompany bool) []string {
 	var warnings []string
 	slices.SortFunc(dropped, rules.CompareScoped)
 	for _, r := range slices.Compact(dropped) {
 		warnings = append(warnings, fmt.Sprintf("%s was not exported: a human removed the same rule after an "+
 			"earlier export, and Dwarpal does not add it again.", ruleLabel(r)))
+	}
+	slices.SortFunc(companyWide, rules.CompareScoped)
+	for _, r := range slices.Compact(companyWide) {
+		warnings = append(warnings, fmt.Sprintf("%s was not exported: it applies company-wide, and a solo report "+
+			"writes no company file. Run dwarpal report --company to include company-wide rules.", ruleLabel(r)))
 	}
 	for _, repo := range undiscovered {
 		warnings = append(warnings, fmt.Sprintf(

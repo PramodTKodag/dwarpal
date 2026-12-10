@@ -58,9 +58,9 @@ var (
 
 // Export writes the company file (only with opts.IncludeCompany), one merged settings file per
 // discovered repo with new rules, diff.patch and report.md for the latest suggestion set into a
-// new <OutDir>/export-<timestamp> folder, then records the export. It refuses (ErrReplayNotPassed) unless the latest replay of
-// that set passed and a fresh replay of the exact rules being written still passes. It holds
-// the job lock for the whole run. A failure leaves no export folder behind.
+// new <OutDir>/export-<timestamp> folder, then records the export. It refuses (ErrReplayNotPassed)
+// unless the latest replay of that set passed and a fresh replay of the exact rules being written
+// still passes. It holds the job lock for the whole run. A failure leaves no export folder behind.
 func Export(ctx context.Context, st *store.Store, cfg config.Config, opts ExportOptions) (ExportResult, error) {
 	opts, err := checkExportInputs(cfg, opts)
 	if err != nil {
@@ -154,7 +154,7 @@ func renderExport(p exportPlan, rep replay.Report, opts ExportOptions, deny []de
 	}
 	warnings := slices.Concat(p.warnings, companyWarnings)
 	files[diffOutPath] = []byte(maskToken(strings.Join(diffs, ""), tel.IngestToken))
-	files[reportOutPath] = export.RenderReport(p.reported, rep, warnings)
+	files[reportOutPath] = export.RenderReport(p.reported, rep, warnings, opts.IncludeCompany)
 	return files, warnings, nil
 }
 
