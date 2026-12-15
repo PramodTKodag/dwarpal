@@ -16,7 +16,7 @@
 # locally, so cosign is not installed.
 # gitleaks 8.30.1 is pinned here only; `make secrets-scan` uses it.
 
-FROM golang:1.26@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62
+FROM golang:1.27@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
 
 # make, git, gcc (for `go test -race`), curl and openssl already ship in this image; the
 # end-to-end script also needs the sqlite3 CLI.
